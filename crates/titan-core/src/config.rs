@@ -1,0 +1,518 @@
+//! `~/.config/titan/config`, read the way Swift Titan reads it
+//! (`TitanConfig.swift`): Ghostty's syntax, `key = value`, one per line,
+//! `#` for comments. The app applies `keybind` lines (`titan-app`'s
+//! `config.rs`); here are the lines the control plane and the agents read,
+//! which the `titan` command needs too.
+
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+/// One `key = value` line.
+pub struct Entry {
+    pub key: String,
+    pub value: String,
+    /// From 1.
+    pub line: usize,
+}
+
+/// `key = value` pairs in order, comments and blank lines dropped; a value
+/// in double quotes loses them.
+pub fn entries(text: &str) -> Vec<Entry> {
+    let mut result = Vec::new();
+    for (index, raw) in text.split('\n').enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let mut value = value.trim();
+        if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+            value = &value[1..value.len() - 1];
+        }
+        result.push(Entry { key: key.trim().into(), value: value.into(), line: index + 1 });
+    }
+    result
+}
+
+/// `$XDG_CONFIG_HOME/titan/config`, else `~/.config/titan/config`.
+/// `TITAN_GPUI_CONFIG` points somewhere else (scripted checks).
+pub fn path() -> PathBuf {
+    if let Some(path) = std::env::var_os("TITAN_GPUI_CONFIG") {
+        return path.into();
+    }
+    let home = match std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
+        Some(xdg) => PathBuf::from(xdg),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"),
+    };
+    home.join("titan/config")
+}
+
+/// The file as a person writes it: `~/.config/titan/config`.
+pub fn display_path() -> String {
+    crate::paths::display(&path().to_string_lossy())
+}
+
+/// The file's text with `key` set to `value`: its last line for the key
+/// rewritten in place (others for it dropped, as only the last counts),
+/// else one added at the end. Comments and everything else stay.
+pub fn with_value(text: &str, key: &str, value: &str) -> String {
+    let is_key = |raw: &str| {
+        let line = raw.trim();
+        !line.starts_with('#') && line.split_once('=').is_some_and(|(k, _)| k.trim() == key)
+    };
+    let lines: Vec<&str> = text.split('\n').collect();
+    let last = lines.iter().rposition(|l| is_key(l));
+    let mut out: Vec<String> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if Some(i) == last {
+            out.push(format!("{key} = {value}"));
+        } else if !is_key(line) {
+            out.push(line.to_string());
+        }
+    }
+    let mut text = out.join("\n");
+    if last.is_none() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("{key} = {value}\n"));
+    }
+    text
+}
+
+/// Set `key = value` in the config file, making it if need be.
+pub fn set(key: &str, value: &str) -> std::io::Result<()> {
+    set_in(&path(), key, value)
+}
+
+/// Set `key = value` in the config file at `path` (Benji's, say).
+pub fn set_in(path: &std::path::Path, key: &str, value: &str) -> std::io::Result<()> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, with_value(&text, key, value))
+}
+
+/// Takes `key`'s lines out of the config file, so its default holds again.
+/// Comments and everything else stay.
+pub fn unset(key: &str) -> std::io::Result<()> {
+    unset_in(&path(), key)
+}
+
+/// Takes `key`'s lines out of the config file at `path`.
+pub fn unset_in(path: &std::path::Path, key: &str) -> std::io::Result<()> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Ok(()) };
+    std::fs::write(path, without_key(&text, key))
+}
+
+fn without_key(text: &str, key: &str) -> String {
+    text.split('\n')
+        .filter(|raw| {
+            let line = raw.trim();
+            line.starts_with('#') || !line.split_once('=').is_some_and(|(k, _)| k.trim() == key)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// When the file last changed, to notice a save.
+pub fn modified() -> Option<SystemTime> {
+    std::fs::metadata(path()).and_then(|m| m.modified()).ok()
+}
+
+/// `remote-control`: whether `titan do` is listened for, and for whom.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RemoteControlMode {
+    #[default]
+    Off,
+    /// `true`: agents keep to the panes they may use (`control::access`).
+    Restricted,
+    /// `all`: anyone may use any pane.
+    All,
+}
+
+impl RemoteControlMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Restricted => "restricted",
+            Self::All => "all",
+        }
+    }
+
+    /// How much it lets through, to tell a widening from a narrowing.
+    pub fn reach(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Restricted => 1,
+            Self::All => 2,
+        }
+    }
+}
+
+/// What `spaces-server` says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SpacesServer {
+    #[default]
+    None,
+    /// `solo`: Titan keeps the Spaces itself, nothing leaves the Mac.
+    Solo,
+    /// A team server, `https://…`.
+    Url(String),
+}
+
+/// The control plane's and the agents' settings (Swift's `TitanConfig`
+/// fields of the same names, with their defaults).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub remote_control: RemoteControlMode,
+    /// `session-tools`: Claude may read this account's other sessions.
+    pub session_tools: bool,
+    /// `reminder-tools`: Benji's sessions may use the person's Apple Reminders.
+    pub reminder_tools: bool,
+    /// `document-tools`: Benji's sessions read, make and change Word documents.
+    pub document_tools: bool,
+    /// `orchestration`: sessions may run workers.
+    pub orchestration: bool,
+    /// `worker-ledger`: a session with workers keeps a summary.
+    pub worker_ledger: bool,
+    /// `space-agent-model`: the model a Space's agent starts on (`opus`
+    /// unless set); `default`: its account's own.
+    pub space_agent_model: Option<String>,
+    pub spaces_server: SpacesServer,
+    /// `spaces-accounts`: which Claude accounts may share to Spaces.
+    pub spaces_accounts: Vec<String>,
+    /// `worktree-include = ~/repo: .env, node_modules`, one line per
+    /// repository: what its new worktrees bring in, as its own
+    /// `.worktreeinclude` would say (Swift Titan's key).
+    pub worktree_includes: Vec<(std::path::PathBuf, Vec<String>)>,
+    /// `recipe` names, for `titan do recipe` (recipes themselves are not
+    /// in the GPUI port yet).
+    pub recipes: Vec<String>,
+    /// `keep-awake`: hold off idle sleep while Claude works (agentd holds
+    /// it for the sessions it keeps, Titan open or not).
+    pub keep_awake: bool,
+    /// `keep-awake-on-battery`: false lets go the moment the Mac is unplugged.
+    pub keep_awake_on_battery: bool,
+    /// `claude-account = Name, config folder, project folders…`
+    /// (`accounts.rs`).
+    pub accounts: Vec<crate::accounts::Account>,
+    /// `compact-ahead`: the percent of the context window at which a copy
+    /// of the conversation is compacted in the background; 0 never.
+    pub compact_ahead: f64,
+    /// `claude-pane`: how new Claude panes start, full or lean (`profile.rs`).
+    pub claude_pane: crate::PaneProfile,
+    /// `lean-tools`: a lean pane's built-in tools.
+    pub lean_tools: Vec<String>,
+    /// `assistant-avatar`: Benji's face, a gallery name or an
+    /// Open Bot Avatar JSON file; none: its own default.
+    pub assistant_avatar: Option<String>,
+    /// `assistant-color`: the face's colour, `#rgb` or `#rrggbb`.
+    pub assistant_color: Option<u32>,
+    /// `acp-agents`: experimental, sessions with agents other than Claude
+    /// over ACP (Antigravity, `acp.rs`) from the palette.
+    pub acp_agents: bool,
+    /// `editor`: what ⌘-click opens a text file with, in a split (`nvim`
+    /// unless set; a command, run by the shell, given `+LINE path`).
+    pub editor: String,
+    pub problems: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            remote_control: RemoteControlMode::Off,
+            session_tools: true,
+            reminder_tools: true,
+            document_tools: true,
+            orchestration: true,
+            worker_ledger: true,
+            space_agent_model: Some("opus".into()),
+            spaces_server: SpacesServer::None,
+            spaces_accounts: Vec::new(),
+            worktree_includes: Vec::new(),
+            recipes: Vec::new(),
+            keep_awake: true,
+            keep_awake_on_battery: true,
+            accounts: Vec::new(),
+            compact_ahead: 60.,
+            claude_pane: crate::PaneProfile::Full,
+            lean_tools: crate::profile::DEFAULT_LEAN_TOOLS.iter().map(|t| t.to_string()).collect(),
+            assistant_avatar: None,
+            assistant_color: None,
+            editor: "nvim".into(),
+            acp_agents: false,
+            problems: Vec::new(),
+        }
+    }
+}
+
+/// `#rgb` or `#rrggbb` as 0xrrggbb.
+fn hex_color(value: &str) -> Option<u32> {
+    let hex = value.strip_prefix('#')?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        6 => u32::from_str_radix(hex, 16).ok(),
+        3 => u32::from_str_radix(&hex.chars().flat_map(|c| [c, c]).collect::<String>(), 16).ok(),
+        _ => None,
+    }
+}
+
+fn boolean(value: &str) -> Option<bool> {
+    match value.to_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Some(true),
+        "false" | "no" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+impl Settings {
+    pub fn parse(text: &str) -> Self {
+        let mut s = Self::default();
+        let mut problems = Vec::new();
+        // `space-hosts = Account, host, …`: put on its account once all are read.
+        let mut space_hosts: Vec<(usize, String, Vec<String>)> = Vec::new();
+        for entry in entries(text) {
+            let value = entry.value.trim();
+            let line = entry.line;
+            let mut bad = |what: String| problems.push(format!("line {line}: {what}"));
+            match entry.key.as_str() {
+                "remote-control" => {
+                    if value.eq_ignore_ascii_case("all") {
+                        s.remote_control = RemoteControlMode::All;
+                    } else if let Some(on) = boolean(value) {
+                        s.remote_control = if on { RemoteControlMode::Restricted } else { RemoteControlMode::Off };
+                    } else {
+                        bad(format!("remote-control is true, all or false, not \"{value}\""));
+                    }
+                }
+                key @ ("session-tools" | "reminder-tools" | "document-tools" | "orchestration" | "worker-ledger" | "keep-awake" | "keep-awake-on-battery" | "acp-agents") => match boolean(value) {
+                    Some(on) => match key {
+                        "session-tools" => s.session_tools = on,
+                        "reminder-tools" => s.reminder_tools = on,
+                        "document-tools" => s.document_tools = on,
+                        "orchestration" => s.orchestration = on,
+                        "keep-awake" => s.keep_awake = on,
+                        "keep-awake-on-battery" => s.keep_awake_on_battery = on,
+                        "acp-agents" => s.acp_agents = on,
+                        _ => s.worker_ledger = on,
+                    },
+                    None => bad(format!("{key} is true or false, not \"{value}\"")),
+                },
+                "spaces-server" => {
+                    if value.is_empty() {
+                        s.spaces_server = SpacesServer::None;
+                    } else if value.eq_ignore_ascii_case("solo") {
+                        s.spaces_server = SpacesServer::Solo;
+                    } else if value.starts_with("https://")
+                        || ["http://127.0.0.1", "http://localhost", "http://[::1]"].iter().any(|p| value.starts_with(p))
+                    {
+                        s.spaces_server = SpacesServer::Url(value.into());
+                    } else {
+                        bad(format!("spaces-server is solo or an https:// address, not \"{value}\""));
+                    }
+                }
+                "compact-ahead" => match value.trim_end_matches('%').trim().parse::<f64>() {
+                    Ok(n) if (0. ..=95.).contains(&n) => s.compact_ahead = n,
+                    _ => bad(format!("compact-ahead is a percent of the context window from 0 (never) to 95, not \"{value}\"")),
+                },
+                "space-hosts" => {
+                    let mut parts = value.splitn(2, ',');
+                    let name = parts.next().unwrap_or("").trim();
+                    if name.is_empty() {
+                        bad("space-hosts is an account's name, then the hosts its new Spaces may reach".into());
+                    } else {
+                        space_hosts.push((line, name.to_string(), crate::sandbox::clean_hosts(&[parts.next().unwrap_or("").to_string()])));
+                    }
+                }
+                "claude-account" => match crate::accounts::Account::parse(value) {
+                    Some(account) => s.accounts.push(account),
+                    None => bad(format!("claude-account is a name and its Claude folder, then its project folders, not \"{value}\"")),
+                },
+                "claude-pane" => match crate::PaneProfile::parse(value) {
+                    Some(profile) => s.claude_pane = profile,
+                    None => bad(format!("claude-pane is full or lean, not \"{value}\"")),
+                },
+                "assistant-avatar" if !value.is_empty() => s.assistant_avatar = Some(value.to_string()),
+                "assistant-color" => match hex_color(value) {
+                    Some(color) => s.assistant_color = Some(color),
+                    None => bad(format!("assistant-color is #rgb or #rrggbb, not \"{value}\"")),
+                },
+                "editor" if !value.trim().is_empty() => s.editor = value.trim().to_string(),
+                "lean-tools" => {
+                    let tools: Vec<String> = value.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                    if tools.is_empty() {
+                        bad("lean-tools names the built-in tools a lean pane has, like Bash, Read, Edit, ToolSearch".into());
+                    } else {
+                        s.lean_tools = tools;
+                    }
+                }
+                "spaces-accounts" => {
+                    s.spaces_accounts = value.split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
+                }
+                "worktree-include" => match value.split_once(':') {
+                    Some((repo, paths)) if !repo.trim().is_empty() => {
+                        let paths: Vec<String> = paths.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+                        s.worktree_includes.push((crate::accounts::expand(repo.trim()), paths));
+                    }
+                    _ => bad(format!("worktree-include is a repository, a colon, then paths (~/app: .env, node_modules), not \"{value}\"")),
+                },
+                "space-agent-model" => {
+                    let model = value.trim().to_lowercase();
+                    s.space_agent_model = match model.as_str() {
+                        "" | "default" => None,
+                        m if crate::session::MODEL_ALIASES.contains(&m) || m.starts_with("claude-") => Some(model),
+                        _ => {
+                            bad(format!("space-agent-model is {}, a claude- model id, or default, not \"{value}\"", crate::session::MODEL_ALIASES.join(", ")));
+                            s.space_agent_model.clone()
+                        }
+                    };
+                }
+                "recipe" => {
+                    // `recipe = Name: command`; the name is what titan do takes.
+                    let name = value.split_once(':').map(|(n, _)| n).unwrap_or(value).trim();
+                    if !name.is_empty() {
+                        s.recipes.push(name.into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (line, name, hosts) in space_hosts {
+            match s.accounts.iter_mut().find(|a| a.name.eq_ignore_ascii_case(&name)) {
+                Some(account) => account.space_hosts = hosts,
+                None => problems.push(format!("line {line}: space-hosts names {name}, which no claude-account line does")),
+            }
+        }
+        s.problems = problems;
+        s
+    }
+
+    /// `top` over `base` (Benji's file over Titan's): a key `top` sets wins,
+    /// the rest come from `base`; the accounts are `top`'s when it lists
+    /// any. Only `top`'s problems are told: `base` is another app's.
+    pub fn parse_over(base: &str, top: &str) -> Self {
+        let own = Self::parse(top);
+        let mut s = Self::parse(&format!("{base}\n{top}"));
+        if !own.accounts.is_empty() {
+            s.accounts = own.accounts;
+        }
+        s.problems = own.problems;
+        s
+    }
+
+    /// The file as it is now; the defaults if there is none.
+    pub fn load() -> Self {
+        Self::parse(&std::fs::read_to_string(path()).unwrap_or_default())
+    }
+
+    pub fn spaces_solo(&self) -> bool {
+        self.spaces_server == SpacesServer::Solo
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_over_another_wins_where_it_says_so() {
+        let titan = "claude-pane = lean\nassistant-avatar = owl\nclaude-account = Work, ~/.claude\n";
+        let s = Settings::parse_over(titan, "assistant-avatar = cat\n");
+        assert_eq!(s.assistant_avatar.as_deref(), Some("cat"));
+        assert_eq!(s.claude_pane, crate::PaneProfile::Lean, "the rest from below");
+        assert_eq!(s.accounts.len(), 1, "accounts from below when it lists none");
+        let own = Settings::parse_over(titan, "claude-account = Solo, ~/.claude-solo\nfont-size = x\n");
+        assert_eq!(own.accounts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Solo"]);
+        assert!(Settings::parse_over("remote-control = maybe\n", "").problems.is_empty(), "below's problems aren't told");
+    }
+
+    #[test]
+    fn a_space_agent_starts_on_opus_unless_told() {
+        assert_eq!(Settings::default().space_agent_model.as_deref(), Some("opus"));
+        assert_eq!(Settings::parse("space-agent-model = Sonnet\n").space_agent_model.as_deref(), Some("sonnet"));
+        assert_eq!(Settings::parse("space-agent-model = claude-opus-5-5\n").space_agent_model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(Settings::parse("space-agent-model = default\n").space_agent_model, None);
+        let wrong = Settings::parse("space-agent-model = gpt\n");
+        assert_eq!(wrong.space_agent_model.as_deref(), Some("opus"));
+        assert!(wrong.problems.iter().any(|p| p.contains("space-agent-model")), "{:?}", wrong.problems);
+    }
+
+    #[test]
+    fn worktree_includes() {
+        let s = Settings::parse_over(
+            "",
+            "worktree-include = ~/projects/web: node_modules, packages/a/node_modules\nworktree-include = /srv/api: .env\nworktree-include = no colon\n",
+        );
+        let home = crate::accounts::expand("~");
+        assert_eq!(
+            s.worktree_includes,
+            [
+                (home.join("projects/web"), vec!["node_modules".to_string(), "packages/a/node_modules".to_string()]),
+                ("/srv/api".into(), vec![".env".to_string()]),
+            ]
+        );
+        assert!(s.problems.iter().any(|p| p.contains("worktree-include is a repository, a colon")), "{:?}", s.problems);
+    }
+
+
+    #[test]
+    fn unset_takes_only_that_key_out() {
+        let text = "# assistant-color = #fff\nassistant-color = #ff0000\ntheme = x\nassistant-color = #00ff00\n";
+        assert_eq!(without_key(text, "assistant-color"), "# assistant-color = #fff\ntheme = x\n");
+    }
+
+    #[test]
+    fn sets_a_value_in_place_or_at_the_end() {
+        let text = "# mine\ntab-position = top\nfont-size = 13\n";
+        assert_eq!(with_value(text, "tab-position", "left"), "# mine\ntab-position = left\nfont-size = 13\n");
+        assert_eq!(with_value("font-size = 13", "tab-position", "left"), "font-size = 13\ntab-position = left\n");
+        assert_eq!(with_value("", "tab-position", "left"), "tab-position = left\n");
+        // Only the last counts, so it is the one kept; a comment is left be.
+        assert_eq!(with_value("a = 1\n# a = 0\na = 2\n", "a", "3"), "# a = 0\na = 3\n");
+    }
+
+    #[test]
+    fn reads_the_control_plane_keys() {
+        let s = Settings::parse("remote-control = true\nsession-tools = false\nspaces-server = solo\nrecipe = Web app: npm run dev\n");
+        assert_eq!(s.remote_control, RemoteControlMode::Restricted);
+        assert!(!s.session_tools);
+        assert!(s.reminder_tools && !Settings::parse("reminder-tools = false").reminder_tools);
+        assert!(s.document_tools && !Settings::parse("document-tools = false").document_tools);
+        assert!(s.orchestration);
+        assert!(s.spaces_solo());
+        assert_eq!(s.recipes, vec!["Web app".to_string()]);
+        assert_eq!(Settings::parse("remote-control = all").remote_control, RemoteControlMode::All);
+        let bad = Settings::parse("remote-control = maybe");
+        assert_eq!(bad.remote_control, RemoteControlMode::Off);
+        assert_eq!(bad.problems, vec!["line 1: remote-control is true, all or false, not \"maybe\"".to_string()]);
+    }
+
+    #[test]
+    fn reads_the_assistants_face() {
+        let s = Settings::parse("assistant-avatar = ghost\nassistant-color = #1fbf68\n");
+        assert_eq!(s.assistant_avatar.as_deref(), Some("ghost"));
+        assert_eq!(s.assistant_color, Some(0x1fbf68));
+        assert_eq!(Settings::parse("assistant-color = #f60").assistant_color, Some(0xff6600));
+        let bad = Settings::parse("assistant-color = orange");
+        assert_eq!(bad.assistant_color, None);
+        assert_eq!(bad.problems.len(), 1);
+    }
+
+    #[test]
+    fn reads_how_claude_panes_start() {
+        let s = Settings::default();
+        assert_eq!(s.claude_pane, crate::PaneProfile::Full);
+        assert!(s.lean_tools.contains(&"ToolSearch".to_string()));
+        let s = Settings::parse("claude-pane = lean\nlean-tools = Bash, Read ,ToolSearch\n");
+        assert_eq!(s.claude_pane, crate::PaneProfile::Lean);
+        assert_eq!(s.lean_tools, ["Bash", "Read", "ToolSearch"]);
+        let bad = Settings::parse("claude-pane = tiny\nlean-tools = ,\n");
+        assert_eq!(bad.claude_pane, crate::PaneProfile::Full);
+        assert_eq!(bad.problems.len(), 2, "{:?}", bad.problems);
+        assert!(bad.lean_tools.len() > 3, "the default list stays");
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "titan-helpers"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# What titand's sessions run beside it: titan-mcp, the MCP server Claude
+# starts for Titan's tools, and titan-agentd, which keeps the sessions
+# running while titand restarts.
+[[bin]]
+name = "titan-mcp"
+path = "src/bin/titan-mcp.rs"
+
+[[bin]]
+name = "titan-agentd"
+path = "src/bin/titan-agentd.rs"
+
+[dependencies]
+titan-core = { path = "../titan-core" }
+serde_json = "1"

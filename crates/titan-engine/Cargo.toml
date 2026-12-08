@@ -1,0 +1,17 @@
+[package]
+name = "titan-engine"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Claude sessions and where things live on disk, without a window:
+# what titan-core builds on.
+[dependencies]
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+regex = "1"
+futures = "0.3"
+libc = "0.2"
+# Markdown to HTML, for document_create (`document_tool.rs`).
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

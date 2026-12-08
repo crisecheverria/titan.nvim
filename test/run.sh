@@ -1,0 +1,29 @@
+#!/bin/sh
+# Runs titand on a fake Claude in a folder of its own and checks titan.nvim
+# against it, headless. `run.sh flood` floods a turn to measure the feed.
+set -e
+here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/.." && pwd)
+w=$(mktemp -d /tmp/titan-nvim.XXXX); w=$(cd "$w" && pwd -P)
+mkdir -p "$w/claude" "$w/project" "$w/support" "$w/mcp"
+printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$w/project" > "$w/claude/.claude.json"
+# A project with a file to mention and edit.
+mkdir -p "$w/project/config"; printf 'version: 1\nsessions: opt-in\n' > "$w/project/config/settings.yaml"
+(cd "$w/project" && git init -q && git add . && git -c user.name=t -c user.email=t@t commit -q -m start)
+export TITAN_GPUI_SUPPORT_DIR="$w/support" CLAUDE_CONFIG_DIR="$w/claude" TITAN_GPUI_SCRIPT=1 TITAND_SOCKET="$w/t.sock"
+if [ "$1" = flood ]; then claude="$here/fake_flood.py"; else claude="$repo/crates/titan-core/tests/fake_claude.py"; fi
+# Run from inside an agent, the fake would pass for an outside one, which
+# Titan's tools refuse.
+#
+# titand is started by a script of its own, which :Titan restart runs too;
+# it leaves titand's pid for the end.
+cat > "$w/titand.sh" <<START
+#!/bin/sh
+echo \$\$ > "$w/titand.pid"
+exec env -u CLAUDECODE -u AI_AGENT TITAND_REX="$repo/crates/titand/tests/fake/rex.py" FAKE_REX_LOG="$w/rex.log" \\
+  "$repo/target/debug/titand" --no-import --no-daemon --no-notify --claude "$claude" --env FAKE_LOG="$w/log" --env FAKE_DELAY=100 --env FAKE_MCP_DIR="$w/mcp" 2>>"$w/titand.log"
+START
+chmod +x "$w/titand.sh"
+"$w/titand.sh" &
+trap 'kill $(cat "$w/titand.pid") 2>/dev/null; sleep 0.3; rm -rf "$w" "$w.worktrees"' EXIT
+sleep 0.5
+nvim --headless -u NONE -l "$here/check.lua" "$here/.." "$w/project" "$1" "$w/titand.sh"

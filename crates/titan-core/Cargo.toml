@@ -1,0 +1,25 @@
+[package]
+name = "titan-core"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The agent core: no GPUI, so it is tested without a window and could run
+# in a daemon.
+[dependencies]
+serde_json = "1"
+futures = "0.3"
+libc = "0.2"
+url = "2"
+serde = { version = "1", features = ["derive"] }
+regex = "1"
+# What Benji runs on too; titan-core re-exports its modules.
+titan-engine = { path = "../titan-engine" }
+# worker_listen's file patterns.
+glob = "0.3"
+# Program resume (OSC 7577) reports: SHA-256 macs, base64 arguments.
+sha2 = "0.10"
+base64 = "0.22"
+
+
