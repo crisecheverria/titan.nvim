@@ -313,6 +313,9 @@ if not flood then
     vim.api.nvim_win_set_height(fw, 5)
     vim.api.nvim_win_set_cursor(fw, { 1, 0 })
     vim.api.nvim_win_call(fw, function() vim.cmd("normal! zt") end)
+    -- Headless, Neovim doesn't tell of a scroll made from code while this
+    -- waits (with a screen it does): tell it here.
+    vim.api.nvim_exec_autocmds("WinScrolled", {})
     local function button() return f.jumps and f.jumps[fw] and vim.api.nvim_win_is_valid(f.jumps[fw]) end
     check(wait(2000, button), "scrolled up, a button to jump to the latest shows")
     local text = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(f.jumps[fw]), 0, -1, false)[1]
@@ -514,6 +517,36 @@ do
   check(wait(3000, function() return #C.sessions == count end), "ended again")
   titan.open(keys[1])
   feed = C.feeds[keys[1]]
+end
+
+-- The prompt keeps its height when the terminal is resized and when a split opens and closes.
+do
+  vim.cmd("tabnew")
+  titan.open(keys[1])
+  local f1 = C.feeds[keys[1]]
+  local function in_tab(buf)
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if vim.api.nvim_win_get_buf(w) == buf then return w end
+    end
+  end
+  local pwin, fwin = in_tab(f1.prompt), in_tab(f1.buf)
+  local function h() return vim.api.nvim_win_get_height(pwin) end
+  check(pwin and fwin, "the session in a tab of its own, with its prompt")
+  local start = h()
+  local lines = vim.o.lines
+  vim.o.lines = lines + 20
+  check(h() == start, "the prompt keeps its height when the terminal grows: " .. h())
+  vim.o.lines = lines
+  check(h() == start, "and shrinks: " .. h())
+  vim.api.nvim_set_current_win(fwin)
+  vim.cmd("split | enew")
+  local extra = vim.api.nvim_get_current_win()
+  check(h() == start, "when a split opens: " .. h())
+  vim.cmd("wincmd =")
+  check(h() == start, "and windows are evened out: " .. h())
+  vim.api.nvim_win_close(extra, true)
+  check(h() == start, "and the split closes: " .. h())
+  vim.cmd("tabclose")
 end
 
 local st = titan.stats(feed)

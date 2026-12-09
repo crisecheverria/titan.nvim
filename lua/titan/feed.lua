@@ -998,6 +998,16 @@ local function unpark(key, back)
   vim.api.nvim_set_current_win(back)
 end
 
+-- The prompt's window: this many lines.
+local PROMPT_HEIGHT = 6
+
+-- The prompt's height stays when Neovim evens out windows: a terminal
+-- resized, a split opened or closed. :resize still changes it. Only this
+-- window's: windows opened later don't take it on.
+local function fix_height(win)
+  vim.api.nvim_set_option_value("winfixheight", true, { scope = "local", win = win })
+end
+
 -- Shows the feed with its prompt under it. Switching sessions reuses the
 -- feed and prompt windows already in this tab; else the feed takes the
 -- current window.
@@ -1022,13 +1032,17 @@ function F:show()
   vim.wo[win].number = false
   vim.wo[win].relativenumber = false
   vim.wo[win].signcolumn = "no"
+  -- The feed takes what room there is (its window may have held a prompt).
+  vim.api.nvim_set_option_value("winfixheight", false, { scope = "local", win = win })
   vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(self.buf), 0 })
   local pwin = window_with("titan_prompt")
   if pwin and pwin ~= win then
     vim.api.nvim_win_set_buf(pwin, self.prompt)
+    fix_height(pwin)
   else
-    vim.cmd("belowright 6split")
+    vim.cmd("belowright " .. PROMPT_HEIGHT .. "split")
     vim.api.nvim_win_set_buf(0, self.prompt)
+    fix_height(0)
     vim.wo.winbar = PROMPT_BAR
     vim.wo.number = false
     vim.wo.relativenumber = false
