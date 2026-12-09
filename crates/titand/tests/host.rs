@@ -71,6 +71,7 @@ impl T {
             daemon: None,
             tools: None,
             control: None,
+            spaces_file: self.dir.join("titand/spaces.json"),
             browser: None,
             notify: None,
         }
@@ -487,6 +488,79 @@ fn a_session_opens_reads_and_types_into_a_pane_in_rex() {
     let text = told["items"].as_array().unwrap().iter().find_map(|i| i["text"].as_str().filter(|t| t.contains("Pane output"))).unwrap().to_string();
     assert!(text.contains("ERROR: cart is empty") && text.contains("exited with 1") && text.contains("fix it"), "{text}");
     assert!(!text.contains("ok then") && !text.contains("echo hi"), "only what matched, and only what's new: {text}");
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+}
+
+#[test]
+fn a_space_works_in_a_worktree_of_its_own() {
+    let t = T::new("plain-space");
+    git(&t.project, &["init", "-q", "-b", "main"]);
+    std::fs::write(t.project.join("README.md"), "hi\n").unwrap();
+    git(&t.project, &["add", "."]);
+    git(&t.project, &["commit", "-q", "-m", "start"]);
+    let mut host = Host::new(t.opts());
+    let mut c = client(&mut host, 1);
+    c.drain();
+    host.command(1, &json!({ "op": "new_space", "req": 3, "name": "Dark mode", "goal": "add a dark theme", "folder": t.project }));
+    let made = c.until(&mut host, 10., "the Space made", |v| v["type"] == "created" || v["type"] == "error");
+    assert_eq!(made["type"], "created", "{made}");
+    let (space, agent) = (made["space"].as_str().unwrap().to_string(), made["session"].as_str().unwrap().to_string());
+    let tree = t.dir.join("project.worktrees/space-dark-mode");
+    assert!(tree.join("README.md").is_file(), "no worktree at {}", tree.display());
+    host.command(1, &json!({ "op": "open", "session": agent }));
+    c.until(&mut host, 15., "its reply to the brief", |v| v["session"] == json!(agent) && v.to_string().contains("reply to [Titan Space]"));
+    let log = std::fs::read_to_string(t.dir.join("log.jsonl")).unwrap();
+    assert!(!log.contains("--plugin-dir"), "a plain Space's session is a plain session");
+
+    // Work in its checkout: a commit on its branch, and a file not committed.
+    std::fs::write(tree.join("theme.css"), "dark\n").unwrap();
+    git(&tree, &["add", "theme.css"]);
+    git(&tree, &["commit", "-q", "-m", "A dark theme"]);
+    std::fs::write(tree.join("notes.txt"), "x\n").unwrap();
+    host.command(1, &json!({ "op": "board", "req": 4, "space": space }));
+    let board = c.until(&mut host, 10., "the board", |v| v["type"] == "board" || v["type"] == "error");
+    let parts: Vec<(String, String)> =
+        board["sections"].as_array().unwrap().iter().map(|s| (s["title"].as_str().unwrap().to_string(), s["text"].as_str().unwrap().to_string())).collect();
+    let titles: Vec<&str> = parts.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(titles, ["Goal", "Committed on space/dark-mode", "Not committed yet", "Changed since it started"], "{board}");
+    assert_eq!(parts[0].1, "add a dark theme");
+    assert!(parts[1].1.contains("A dark theme") && parts[2].1.contains("?? notes.txt") && parts[3].1.contains("theme.css"), "{board}");
+
+    // The session moves the worktree to a branch of its own and merges
+    // work from main: the board names that branch, and the merge is one line.
+    git(&tree, &["checkout", "-q", "-b", "feature/dark"]);
+    git(&t.project, &["checkout", "-q", "main"]);
+    for n in 0..3 {
+        std::fs::write(t.project.join(format!("other{n}.txt")), "x\n").unwrap();
+        git(&t.project, &["add", "."]);
+        git(&t.project, &["commit", "-q", "-m", &format!("Someone else's {n}")]);
+    }
+    git(&tree, &["merge", "-q", "--no-edit", "main"]);
+    host.command(1, &json!({ "op": "board", "req": 5, "space": space }));
+    let board = c.until(&mut host, 10., "the board again", |v| v["type"] == "board" && v["req"] == 5);
+    assert_eq!(board["branch"], "feature/dark");
+    let committed = &board["sections"][1];
+    assert_eq!(committed["title"], "Committed on feature/dark", "{board}");
+    let text = committed["text"].as_str().unwrap();
+    assert!(text.contains("Merge branch 'main'") && !text.contains("Someone else's"), "only the branch's own commits: {text}");
+
+    // Its session ended, opening the Space starts another there.
+    host.command(1, &json!({ "op": "end", "session": agent }));
+    host.command(1, &json!({ "op": "open_space", "space": space }));
+    let again = c.until(&mut host, 10., "the session again", |v| v["type"] == "created" && v["session"] != json!(agent));
+    assert_eq!(again["cwd"].as_str().map(|p| std::fs::canonicalize(p).unwrap()), Some(std::fs::canonicalize(&tree).unwrap()));
 }
 
 

@@ -11,6 +11,7 @@ pub mod inbox;
 pub mod notify;
 pub mod panes;
 pub mod rex;
+pub mod spaces;
 pub mod store;
 pub mod tools;
 pub mod triggers;

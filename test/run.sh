@@ -9,7 +9,9 @@ printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$w/project" > "$w/
 # A project with a file to mention and edit.
 mkdir -p "$w/project/config"; printf 'version: 1\nsessions: opt-in\n' > "$w/project/config/settings.yaml"
 (cd "$w/project" && git init -q && git add . && git -c user.name=t -c user.email=t@t commit -q -m start)
-export TITAN_GPUI_SUPPORT_DIR="$w/support" CLAUDE_CONFIG_DIR="$w/claude" TITAN_GPUI_SCRIPT=1 TITAND_SOCKET="$w/t.sock"
+mkdir -p "$w/config/titan"
+# Titan's config is the check's own, not this Mac's.
+export XDG_CONFIG_HOME="$w/config" TITAN_GPUI_SUPPORT_DIR="$w/support" CLAUDE_CONFIG_DIR="$w/claude" TITAN_GPUI_SCRIPT=1 TITAND_SOCKET="$w/t.sock"
 if [ "$1" = flood ]; then claude="$here/fake_flood.py"; else claude="$repo/crates/titan-core/tests/fake_claude.py"; fi
 # Run from inside an agent, the fake would pass for an outside one, which
 # Titan's tools refuse.

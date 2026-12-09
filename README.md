@@ -87,7 +87,7 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 | | |
 |---|---|
 | `:Titan` | The session list: those that need you first (⚑), then those with news (●), then the newest. Opening a session moves its tab into the session's folder (`:tcd`), so file links, `:!git` and the statusline match it; `follow_folder = false` turns that off |
-| `:Titan new [dir]` | Starts a new session in `dir`, or in Neovim's folder |
+| `:Titan new [dir]` | Starts a new session in `dir`; without one, asks which folder (Neovim's, to start with) |
 | `:Titan next` | Opens the next session that needs you or has news |
 | `:Titan rename [title]` | Renames the session in view, or asks for the new name |
 | `:Titan model [name]` | Sets the model of the session in view: fable, opus, sonnet, haiku (or picks one) |
@@ -98,6 +98,9 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 | `:Titan share` | Opens a cleaned copy to give someone: secrets, emails, your home folder and login hidden |
 | `:Titan continue <file>` | Starts a session that carries on from a shared copy; its first message waits in the prompt |
 | `:Titan inbox` | Everything that needs you, across sessions, most pressing first |
+| `:Titan space` | Makes a Space: asks its name, its goal and the project folder |
+| `:Titan spaces` | The Spaces: picks one and opens its session |
+| `:Titan board` | Where the work stands in the Space in view (or one you pick) |
 | `:Titan workers` | The session in view's summary, its workers and its timers and watches |
 | `:Titan mcp` | The session in view's MCP servers, as Claude reported them when it started: connected (✓), needs sign-in (⚑), failed (✗). `<CR>` shows a server's tools; `s` opens `claude` with `/mcp` in the session's folder, as its account, to sign in (the session picks the server up once restarted) |
 | `:Titan restart` | Ends titand and starts the build on disk, as after a rebuild. Sessions keep running, and the feeds open come back |
@@ -212,6 +215,33 @@ keeps (`worker_ledger`).
 A turn started by a command's output ends without a notice. When a session
 says you should know now (`worker_notify`), it shows as a notice in Neovim
 and as a desktop notification, even while you're in Neovim.
+
+## Spaces
+
+A Space is a piece of work with a name and a goal, in a git worktree of its
+own. `:Titan space` asks for the name, the goal and the project folder (a
+git repository). titand makes a worktree of the project on the branch
+`space/<name>`, beside it in `<project>.worktrees/`, and starts a session
+there, briefed with the goal. The session commits to that branch as it
+works, and doesn't push, merge or open a pull request unless you ask.
+
+`:Titan spaces` lists them: ⚑ needs you, … working, ✗ its worktree is
+gone. Opening one goes to its session; one that ended starts again and
+carries its last conversation on.
+
+`:Titan board` shows where the work stands in the Space in view (or one you
+pick): its goal, what's committed on its branch, what isn't committed yet,
+and the change since it started.
+
+| Key | What it does |
+|---|---|
+| `r` | Reads it again |
+| `o` | Opens the Space's session |
+| `q` | Closes it |
+
+The worktree stays when its session ends. When the work is merged, remove
+it with `git worktree remove`. titand keeps its Spaces in `spaces.json`,
+beside its state.
 
 ## Shells
 

@@ -49,6 +49,7 @@ fn main() {
         daemon: titan_core::agentd::client::shared(),
         tools: None,
         control: None,
+        spaces_file: titand::spaces::default_file(),
         browser: titand::browser::Browser::find(),
         notify: None,
     };

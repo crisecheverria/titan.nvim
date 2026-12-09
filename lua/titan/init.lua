@@ -15,6 +15,9 @@
 --   :Titan close         close the feed in view (the session goes on)
 --   :tab Titan, :vert Titan ...   open the session in a new tab or split
 --   :Titan stats         how late the feed in view draws
+--   :Titan spaces        the Spaces: open one's session, or its board
+--   :Titan space         a new Space: name, goal, project folder
+--   :Titan board         where the work stands in the Space in view
 --   :Titan browse [url]  opens url (or the one under the cursor) in your browser
 --   :Titan restart       ends titand and starts the build on disk; sessions keep running
 --
@@ -76,6 +79,7 @@ local C = {
   connecting = false,
   partial = "",
   sessions = {}, -- the last list titand sent
+  spaces = {}, -- the last Spaces list titand sent
   feeds = {}, -- key -> Feed, for the sessions opened here
   waiting = {}, -- req -> callback
   next_req = 0,
@@ -190,6 +194,8 @@ local function on_line(m)
       C.restarting = false
       vim.notify("Titan: titand restarted")
     end
+  elseif t == "spaces" then
+    C.spaces = m.spaces
   elseif t == "event" then
     on_event(m)
   elseif t == "ask" then
@@ -625,6 +631,144 @@ function M.end_session()
   end)
 end
 
+-- Spaces: a name, a goal, a project, and a session doing the work in a
+-- worktree of its own, on the branch space/<name>.
+
+local function space_label(sp)
+  local mark = sp.needs_you and "⚑" or sp.state == "working" and "…" or sp.gone and "✗" or " "
+  local state = sp.gone and "worktree gone" or sp.needs_you and "needs you" or sp.state or "not running"
+  return ("%s %s  ·  %s  ·  %s"):format(mark, sp.name, state, sp.goal or "")
+end
+
+function M.open_space(id)
+  C:request({ op = "open_space", space = id }, function(m)
+    if m.type == "created" then
+      M.open(m.session, m.cwd)
+    end
+  end)
+end
+
+local function space_by(id)
+  for _, sp in ipairs(C.spaces) do
+    if sp.id == id then
+      return sp
+    end
+  end
+end
+
+-- The Space whose agent is in view.
+local function space_in_view()
+  local feed = current_feed()
+  if not feed then
+    return nil
+  end
+  for _, sp in ipairs(C.spaces) do
+    if sp.agent == feed.key then
+      return sp
+    end
+  end
+end
+
+-- Where the work stands in Space `id`, in a buffer of its own: its goal,
+-- what's committed on its branch, what isn't yet, and the change since it
+-- started. r reads it again, o opens the Space's session, q closes it.
+function M.board(id)
+  if not id or id == "" then
+    local sp = space_in_view()
+    if sp then
+      id = sp.id
+    else
+      return M.spaces("board")
+    end
+  end
+  local sp = space_by(id)
+  local name = "titan://board/" .. ((sp and sp.name) or id)
+  local buf = vim.fn.bufnr(name)
+  if buf == -1 then
+    buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_name(buf, name)
+    vim.bo[buf].bufhidden = "hide"
+    vim.bo[buf].filetype = "titanboard"
+    local function map(lhs, f)
+      vim.keymap.set("n", lhs, f, { buffer = buf, nowait = true })
+    end
+    map("r", function()
+      M.board(id)
+    end)
+    map("o", function()
+      M.open_space(id)
+    end)
+    map("q", "<cmd>close<cr>")
+  end
+  local function fill(lines)
+    vim.bo[buf].modifiable = true
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = false
+  end
+  if #vim.fn.win_findbuf(buf) == 0 then
+    vim.cmd("botright split")
+    vim.api.nvim_win_set_buf(0, buf)
+  end
+  fill({ "Reading where the work stands…" })
+  C:request({ op = "board", space = id }, function(m)
+    if m.type ~= "board" then
+      return fill({ "Titan: " .. (m.error or "no board") })
+    end
+    local keys = "r again · o its session · q close"
+    local lines = { ("# Space: %s   (%s)"):format(m.name or "?", keys), (m.checkout or "") .. (m.branch and ("  ·  " .. m.branch) or ""), "" }
+    for _, part in ipairs(m.sections or {}) do
+      lines[#lines + 1] = "## " .. part.title
+      vim.list_extend(lines, vim.split(part.text or "", "\n", { plain = true }))
+      lines[#lines + 1] = ""
+    end
+    fill(lines)
+  end)
+end
+
+
+-- The Spaces picker; `then_board` shows the chosen one's board instead of
+-- its agent.
+function M.spaces(then_board)
+  if #C.spaces == 0 then
+    return vim.notify("Titan: no Spaces yet. :Titan space makes one.")
+  end
+  vim.ui.select(C.spaces, { prompt = "Titan Spaces", format_item = space_label }, function(sp)
+    if not sp then
+      return
+    end
+    if then_board == "board" then
+      M.board(sp.id)
+    else
+      M.open_space(sp.id)
+    end
+  end)
+end
+
+-- A new Space: its worktree of the project on space/<name>, and its agent,
+-- briefed, there.
+function M.new_space()
+  vim.ui.input({ prompt = "Space name: " }, function(name)
+    if not name or name == "" then
+      return
+    end
+    vim.ui.input({ prompt = "Its goal: " }, function(goal)
+      if not goal or goal == "" then
+        return
+      end
+      vim.ui.input({ prompt = "Project folder: ", default = vim.fn.getcwd(), completion = "dir" }, function(folder)
+        if not folder or folder == "" then
+          return
+        end
+        folder = vim.fn.fnamemodify(vim.fn.expand(folder), ":p"):gsub("/$", "")
+        C:request({ op = "new_space", name = name, goal = goal, folder = folder }, function(m)
+          if m.type == "created" then
+            M.open(m.session, m.cwd)
+          end
+        end)
+      end)
+    end)
+  end)
+end
 
 -- The Inbox: everything across the sessions that needs you, most pressing
 -- first. <CR> opens the session; a / A / d allow, allow always (or in this
@@ -1084,6 +1228,11 @@ function M.setup(opts)
     build = function()
       M.build()
     end,
+    spaces = function()
+      M.spaces()
+    end,
+    space = M.new_space,
+    board = M.board,
     browse = function(url)
       url = url ~= "" and url or vim.fn.expand("<cfile>")
       if not url:match("^%a[%w+.-]*://") then

@@ -39,6 +39,9 @@ pub struct Options {
     /// Where titand answers titan_do and titan_panes (shells in Rex); None:
     /// sessions aren't offered them.
     pub control: Option<PathBuf>,
+    /// Where titand keeps its Spaces.
+    pub spaces_file: PathBuf,
+    /// Titan GPUI's Spaces, taken in.
     /// Chrome DevTools MCP, the sessions' browser; None: no browser.
     pub browser: Option<crate::browser::Browser>,
     /// macOS notifications, and titand's socket for a click's
@@ -52,6 +55,8 @@ pub enum Kind {
     Conversation,
     /// A task from another session; no workers of its own.
     Worker,
+    /// A Space's session: it does the work in the Space's worktree.
+    SpaceAgent,
 }
 
 /// What titand tells its sessions in place of Titan's words: they show in
@@ -100,6 +105,8 @@ pub struct Host {
     pub(crate) next_ask: u64,
     /// The Rex block of the Neovim last used: new panes open beside it.
     pub(crate) anchor: Option<String>,
+    pub(crate) spaces: crate::spaces::Store,
+    spaces_listed: Value,
     /// A client asked titand to end (`quit`): see `quitting`.
     pub(crate) quit: bool,
     pub(crate) triggers: crate::triggers::Engine,
@@ -121,6 +128,7 @@ impl Host {
             Some(s) => s.sessions,
             None => opts.import_from.as_deref().map(store::import).unwrap_or_default(),
         };
+        let spaces = crate::spaces::load(&opts.spaces_file);
         let mut host = Self {
             opts,
             sessions: Vec::new(),
@@ -129,6 +137,8 @@ impl Host {
             asks: HashMap::new(),
             next_ask: 0,
             anchor: None,
+            spaces,
+            spaces_listed: Value::Null,
             quit: false,
             triggers: Default::default(),
             boards: Vec::new(),
@@ -141,6 +151,7 @@ impl Host {
             host.restore(s);
         }
         host.save(true);
+        host.save_spaces();
         host
     }
 
@@ -200,6 +211,9 @@ impl Host {
             }
             None => prompt.push(crate::browser::MISSING.into()),
         }
+        if kind == Kind::SpaceAgent {
+            prompt.push(crate::spaces::PROMPT.into());
+        }
         session.system_prompt = prompt.join(" ");
     }
 
@@ -215,6 +229,8 @@ impl Host {
         let mut session = AgentSession::new(a.cwd.as_ref().map(PathBuf::from), a.conversation.clone(), home);
         let kind = if parent.is_some() {
             Kind::Worker
+        } else if self.spaces.of_agent(&a.key).is_some() {
+            Kind::SpaceAgent
         } else {
             Kind::Conversation
         };
@@ -333,6 +349,7 @@ impl Host {
                     "updated": h.updated,
                     "model": s.display_model(),
                     "parent": h.parent,
+                    "space": self.spaces.of_agent(&h.key).map(|sp| sp.name.clone()),
                     "ledger": h.ledger,
                     "checks": h.schedules.iter().map(|s| json!({ "id": s.id, "when": s.when(now), "task": s.task })).collect::<Vec<_>>(),
                 })
@@ -351,6 +368,7 @@ impl Host {
     }
 
     pub fn join(&mut self, id: u64, out: Sender<String>) {
+        let mut hello = line(&json!({ "type": "hello", "t": now_ms(), "version": 1 })) + &line(&self.list()) + &line(&self.spaces_list());
         let mut hello = line(&json!({ "type": "hello", "t": now_ms(), "version": 1 })) + &line(&self.list());
         for ask in self.open_asks() {
             hello.push_str(&line(&ask));
@@ -406,6 +424,11 @@ impl Host {
         self.sessions.iter_mut().find(|h| h.key == key)
     }
 
+    /// Session `key`'s folder, sent with "created" so Neovim can move the tab
+    /// there before the session list names it (a Space's worktree).
+    fn session_cwd(&self, key: &str) -> Option<PathBuf> {
+        self.sessions.iter().find(|h| h.key == key).and_then(|h| h.session.cwd.clone())
+    }
 
     /// A new session in `cwd`, as the account owning that folder.
     pub fn create(&mut self, cwd: PathBuf, title: Option<String>, text: Option<&str>) -> String {
@@ -490,6 +513,11 @@ impl Host {
                 self.quit = true;
                 self.reply(client, json!({ "type": "ok", "req": req, "op": op }));
             }
+            "spaces" => {
+                let mut v = self.spaces_list();
+                v["req"] = req.clone();
+                self.reply(client, v);
+            }
             "export" => {
                 let (tx, rx) = std::sync::mpsc::channel();
                 self.export(&key, c["shared"].as_bool().unwrap_or(false), tx);
@@ -549,6 +577,31 @@ impl Host {
                 let mut v = self.inbox();
                 v["req"] = req.clone();
                 self.reply(client, v);
+            }
+            "new_space" => {
+                let (name, goal) = (c["name"].as_str().unwrap_or_default(), c["goal"].as_str().unwrap_or_default());
+                let Some(folder) = c["folder"].as_str() else {
+                    return fail(self, "new_space needs a folder: the project's");
+                };
+                match self.new_space(name, goal, folder) {
+                    Ok((space, session)) => {
+                        let cwd = self.session_cwd(&session);
+                        self.reply(client, json!({ "type": "created", "req": req, "space": space, "session": session, "cwd": cwd }))
+                    }
+                    Err(why) => fail(self, &why),
+                }
+            }
+            "open_space" => match self.open_space(c["space"].as_str().unwrap_or_default()) {
+                Ok(session) => {
+                    let cwd = self.session_cwd(&session);
+                    self.reply(client, json!({ "type": "created", "req": req, "session": session, "cwd": cwd }))
+                }
+                Err(why) => fail(self, &why),
+            },
+            "board" => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.space_board(c["space"].as_str().unwrap_or_default(), tx);
+                self.boards.push((client, req, rx));
             }
             // Where the client's Neovim is in Rex (REX_BLOCK) or tmux
             // (TMUX_PANE): panes open beside it.
@@ -714,6 +767,7 @@ impl Host {
         self.report_workers();
         self.run_triggers();
         self.expire_asks();
+        self.note_space_conversations();
         let mut done = Vec::new();
         self.boards.retain(|(client, req, rx)| match rx.try_recv() {
             Ok(mut board) => {
@@ -726,6 +780,11 @@ impl Host {
         });
         for (client, board) in done {
             self.reply(client, board);
+        }
+        let spaces = self.spaces_list();
+        if spaces != self.spaces_listed {
+            self.broadcast(&spaces);
+            self.spaces_listed = spaces;
         }
         let list = self.list();
         let list_changed = list != self.listed;

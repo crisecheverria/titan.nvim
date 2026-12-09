@@ -51,8 +51,9 @@ def text_of(e):
     return "".join(b.get("text", "") for b in content if b.get("type") == "text")
 
 
-rec({"argv": sys.argv[1:], "cwd": os.getcwd(), "config": os.environ.get("CLAUDE_CONFIG_DIR"), "factory": {k: v for k, v in sorted(os.environ.items()) if k.startswith("FACTORY")},
-     "titan": {k: v for k, v in sorted(os.environ.items()) if k in ("TITAN_PANE", "TITAN_SOCKET")}})
+started = {"argv": sys.argv[1:], "cwd": os.getcwd(), "config": os.environ.get("CLAUDE_CONFIG_DIR"),
+           "titan": {k: v for k, v in sorted(os.environ.items()) if k in ("TITAN_PANE", "TITAN_SOCKET")}}
+rec(started)
 # `claude plugin ...`, as /plugin runs it: says what it was asked, exits.
 if sys.argv[1:2] == ["plugin"]:
     print("fake plugin " + " ".join(sys.argv[2:]) + " (NO_COLOR=" + os.environ.get("NO_COLOR", "") + ")")

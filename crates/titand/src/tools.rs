@@ -256,6 +256,10 @@ impl Host {
                 }
                 let Some(given) = arguments["text"].as_str() else { return result("worker_ledger needs text", true) };
                 let ledger = workers::ledger(given);
+                if let Some(space) = self.spaces.spaces.iter_mut().find(|s| s.agent.as_deref() == Some(agent)) {
+                    space.ledger = ledger.clone();
+                    self.save_spaces();
+                }
                 let cleared = ledger.is_none();
                 if let Some(h) = self.hosted(agent) {
                     h.ledger = ledger;

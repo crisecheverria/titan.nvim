@@ -437,6 +437,48 @@ if not flood then
   titan.open(keys[2])
 end
 
+-- A Space: made from :Titan space's three questions, its session's feed
+-- opened, then where the work stands in a buffer of its own.
+if not flood then
+  local answers = { "Dark mode", "add a dark theme", project }
+  vim.ui.input = function(_, done) done(table.remove(answers, 1)) end
+  vim.o.textwidth = 80 -- as in a config that hard-wraps text elsewhere
+  titan.new_space()
+  check(wait(10000, function() return #C.spaces == 1 and C.spaces[1].agent ~= nil end), ":Titan space makes a Space with its session")
+  local agent = C.spaces[1].agent
+  check(wait(3000, function() return C.feeds[agent] ~= nil end), "its session's feed opens")
+  check(C.spaces[1].checkout:find("project.worktrees/space-dark-mode", 1, true) ~= nil, "in a worktree of its own: " .. tostring(C.spaces[1].checkout))
+  local first = table.concat(vim.api.nvim_buf_get_lines(C.feeds[agent].buf, 0, -1, false), "\n")
+  check(wait(5000, function()
+    first = table.concat(vim.api.nvim_buf_get_lines(C.feeds[agent].buf, 0, -1, false), "\n")
+    return first:find("Space \"Dark mode\"", 1, true) ~= nil
+  end), "briefed with its name and goal: " .. first:sub(1, 200))
+  -- The tab moves into the worktree as the feed opens, so the statusline's
+  -- branch is the Space's, not the project's.
+  local tab_dir = vim.fn.getcwd(-1, 0)
+  check(tab_dir:find("project.worktrees/space-dark-mode", 1, true) ~= nil, "the tab moves into the Space's worktree: " .. tab_dir)
+  local branch = vim.trim(vim.fn.system({ "git", "-C", tab_dir, "branch", "--show-current" }))
+  check(branch == "space/dark-mode", "where git's branch is the Space's: " .. branch)
+  -- A long prompt wraps on screen, not with line breaks at 'textwidth'.
+  local prompt = C.feeds[agent].prompt
+  check(vim.bo[prompt].textwidth == 0 and not vim.bo[prompt].formatoptions:find("[ta]"), "the prompt never hard-wraps: fo=" .. vim.bo[prompt].formatoptions)
+  vim.ui.select = function(items, opts) shown = vim.tbl_map(opts.format_item, items) end
+  titan.spaces()
+  check(shown and #shown == 1 and shown[1]:find("Dark mode", 1, true) ~= nil, ":Titan spaces lists it: " .. vim.inspect(shown))
+  -- Some work in its checkout: one change committed, one not.
+  vim.fn.writefile({ "dark: true" }, tab_dir .. "/theme.yaml")
+  vim.fn.system({ "git", "-C", tab_dir, "add", "theme.yaml" })
+  vim.fn.system({ "git", "-C", tab_dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "A dark theme" })
+  vim.fn.writefile({ "x" }, tab_dir .. "/notes.txt")
+  titan.open(agent)
+  titan.board()
+  local board = vim.fn.bufnr("titan://board/Dark mode")
+  local function text() return table.concat(vim.api.nvim_buf_get_lines(board, 0, -1, false), "\n") end
+  check(wait(10000, function() return board ~= -1 and text():find("## Changed since it started", 1, true) ~= nil end), ":Titan board shows where the work stands: " .. text())
+  check(text():find("add a dark theme", 1, true) and text():find("A dark theme", 1, true) and text():find("?? notes.txt", 1, true) and text():find("theme.yaml", 1, true),
+    "its goal, the commit on its branch, what isn't committed, and the change")
+  io.stdout:write(text() .. "\n")
+end
 
 -- :Titan restart: titand ends and is started again, the sessions and the
 -- feed in view come back, and a message sent after is answered.
