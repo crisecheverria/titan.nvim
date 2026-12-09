@@ -1,7 +1,7 @@
 -- Titan in Neovim: titand's sessions, their feeds, and what needs you.
 --
 --   :Titan               the session list (needs you first, then news)
---   :Titan new [dir]     a new session, in dir or Neovim's folder
+--   :Titan new [dir]     a new session in dir; without one, asks which folder
 --   :Titan next          the next session that needs you or has news
 --   :Titan end           end the session in view
 --   :Titan model [m]     the model of the session in view (fable, opus, sonnet, haiku)
@@ -399,8 +399,20 @@ function M.open(key, cwd)
   follow(s and s.cwd or cwd)
 end
 
+-- A new session in `dir`; without one, asks which folder (Neovim's to start
+-- with, so Enter keeps it; Esc starts nothing).
 function M.new(dir)
-  local cwd = vim.fn.fnamemodify(dir and dir ~= "" and dir or vim.fn.getcwd(), ":p"):gsub("/$", "")
+  if not dir or dir == "" then
+    return vim.ui.input({ prompt = "Titan: new session in ", default = vim.fn.fnamemodify(vim.fn.getcwd(), ":~") .. "/", completion = "dir" }, function(folder)
+      if folder and folder ~= "" then
+        M.new(folder)
+      end
+    end)
+  end
+  local cwd = vim.fn.fnamemodify(vim.fn.expand(dir), ":p"):gsub("/$", "")
+  if vim.fn.isdirectory(cwd) == 0 then
+    return vim.notify("Titan: no folder " .. vim.fn.fnamemodify(cwd, ":~"), vim.log.levels.ERROR)
+  end
   C:request({ op = "new", cwd = cwd }, function(m)
     if m.type == "created" then
       M.open(m.session, cwd)

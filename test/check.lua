@@ -494,6 +494,28 @@ if not flood then
   feed = C.feeds[keys[1]]
 end
 
+-- :Titan new without a folder asks which, Neovim's to start with; Esc starts nothing.
+do
+  local input, asked = vim.ui.input, nil
+  local count = #C.sessions
+  vim.ui.input = function(opts, done) asked = opts; done(nil) end
+  vim.cmd("Titan new")
+  check(asked and asked.completion == "dir" and asked.default:find(vim.fn.fnamemodify(vim.fn.getcwd(), ":t"), 1, true) ~= nil, ":Titan new asks which folder, Neovim's filled in")
+  vim.wait(300)
+  check(#C.sessions == count, "Esc starts no session")
+  vim.ui.input = function(_, done) done(project) end
+  vim.cmd("Titan new")
+  check(wait(3000, function() return #C.sessions == count + 1 end), "a folder given starts one")
+  local s = C.sessions[#C.sessions]
+  check(vim.fn.fnamemodify(s.cwd or "", ":p") == vim.fn.fnamemodify(project, ":p"), "in that folder: " .. tostring(s.cwd))
+  vim.ui.input = input
+  C:request({ op = "end", session = s.key })
+  if C.feeds[s.key] then C.feeds[s.key]:close(); C.feeds[s.key] = nil end
+  check(wait(3000, function() return #C.sessions == count end), "ended again")
+  titan.open(keys[1])
+  feed = C.feeds[keys[1]]
+end
+
 local st = titan.stats(feed)
 io.stdout:write(vim.json.encode(st) .. "\n")
 vim.cmd("qa!")
