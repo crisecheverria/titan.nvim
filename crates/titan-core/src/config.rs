@@ -210,6 +210,9 @@ pub struct Settings {
     pub assistant_avatar: Option<String>,
     /// `assistant-color`: the face's colour, `#rgb` or `#rrggbb`.
     pub assistant_color: Option<u32>,
+    /// `assistant-sound`: Benji's click when it attaches to a window; on
+    /// unless `off`.
+    pub assistant_sound: bool,
     /// `acp-agents`: experimental, sessions with agents other than Claude
     /// over ACP (Antigravity, `acp.rs`) from the palette.
     pub acp_agents: bool,
@@ -241,6 +244,7 @@ impl Default for Settings {
             lean_tools: crate::profile::DEFAULT_LEAN_TOOLS.iter().map(|t| t.to_string()).collect(),
             assistant_avatar: None,
             assistant_color: None,
+            assistant_sound: true,
             editor: "nvim".into(),
             acp_agents: false,
             problems: Vec::new(),
@@ -337,9 +341,17 @@ impl Settings {
                     None => bad(format!("claude-pane is full or lean, not \"{value}\"")),
                 },
                 "assistant-avatar" if !value.is_empty() => s.assistant_avatar = Some(value.to_string()),
+                // `own`: the face's own colours, over a colour set before
+                // (Benji's file is read over Titan's).
+                "assistant-sound" => match value.trim() {
+                    "on" => s.assistant_sound = true,
+                    "off" => s.assistant_sound = false,
+                    _ => bad(format!("assistant-sound is on or off, not \"{value}\"")),
+                },
+                "assistant-color" if value.trim() == "own" => s.assistant_color = None,
                 "assistant-color" => match hex_color(value) {
                     Some(color) => s.assistant_color = Some(color),
-                    None => bad(format!("assistant-color is #rgb or #rrggbb, not \"{value}\"")),
+                    None => bad(format!("assistant-color is #rgb, #rrggbb or own, not \"{value}\"")),
                 },
                 "editor" if !value.trim().is_empty() => s.editor = value.trim().to_string(),
                 "lean-tools" => {
@@ -497,6 +509,9 @@ mod tests {
         assert_eq!(s.assistant_avatar.as_deref(), Some("ghost"));
         assert_eq!(s.assistant_color, Some(0x1fbf68));
         assert_eq!(Settings::parse("assistant-color = #f60").assistant_color, Some(0xff6600));
+        assert_eq!(Settings::parse("assistant-color = #f60\nassistant-color = own").assistant_color, None);
+        assert!(Settings::parse("").assistant_sound);
+        assert!(!Settings::parse("assistant-sound = off").assistant_sound);
         let bad = Settings::parse("assistant-color = orange");
         assert_eq!(bad.assistant_color, None);
         assert_eq!(bad.problems.len(), 1);

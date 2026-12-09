@@ -103,6 +103,18 @@ vim.cmd("Titan close")
 check(#vim.fn.win_findbuf(C.feeds[keys[1]] and C.feeds[keys[1]].buf or -1) + #vim.fn.win_findbuf(C.feeds[keys[2]] and C.feeds[keys[2]].buf or -1) <= 1, ":Titan close closes the feed in view")
 vim.cmd("silent! tabonly")
 titan.open(keys[2])
+-- Another session opened in the same windows, then closed: the window
+-- falls back to the first one's feed, which gets its prompt back.
+titan.open(keys[1])
+vim.cmd("Titan close")
+check(#vim.fn.win_findbuf(C.feeds[keys[2]].buf) == 1 and #vim.fn.win_findbuf(C.feeds[keys[2]].prompt) == 1
+  and vim.api.nvim_get_current_buf() == C.feeds[keys[2]].prompt, "after :Titan close, the feed left in view has its prompt again")
+-- Its prompt window closed by hand: i in the feed brings it back.
+vim.api.nvim_win_close(vim.fn.win_findbuf(C.feeds[keys[2]].prompt)[1], true)
+vim.api.nvim_set_current_win(vim.fn.win_findbuf(C.feeds[keys[2]].buf)[1])
+vim.api.nvim_feedkeys("i", "x", false)
+vim.cmd("stopinsert")
+check(#vim.fn.win_findbuf(C.feeds[keys[2]].prompt) == 1, "i in a feed without its prompt brings the prompt back")
 
 -- A notification clicked: titand says show, and the session opens here.
 titan.open(keys[1])

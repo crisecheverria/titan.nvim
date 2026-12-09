@@ -576,12 +576,25 @@ function M.continue_shared(path)
   end)
 end
 
+-- After a feed's windows go, the window left may fall back to another
+-- session's feed, without its prompt: that one is shown again, whole.
+local function reshow()
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local feed = C.feeds[vim.b[vim.api.nvim_win_get_buf(win)].titan_feed or ""]
+    if feed and vim.api.nvim_buf_is_valid(feed.prompt) and #vim.fn.win_findbuf(feed.prompt) == 0 then
+      vim.api.nvim_set_current_win(win)
+      return feed:show()
+    end
+  end
+end
+
 function M.close()
   local feed = current_feed()
   if not feed then
     return vim.notify("Titan: no session in view")
   end
   feed:close()
+  reshow()
 end
 
 function M.end_session()
@@ -593,7 +606,9 @@ function M.end_session()
     if choice == "End it" then
       C:request({ op = "end", session = feed.key })
       C.feeds[feed.key] = nil
-      vim.api.nvim_buf_delete(feed.buf, { force = true })
+      -- Its prompt too, not only the feed.
+      feed:close()
+      reshow()
     end
   end)
 end

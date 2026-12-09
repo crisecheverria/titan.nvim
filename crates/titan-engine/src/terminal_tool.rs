@@ -91,11 +91,14 @@ Use it when the user asks to run something in their terminal or for a command th
         }, "required": ["command"]}})
 }
 
-pub const PROMPT: &str = "You run inside Benji, which sits on the user's terminal. Your Bash runs in a shell of your own; \
-when the user asks to run a command, especially one of their aliases, run it in their terminal with mcp__titan__terminal_run \
-(load it with ToolSearch). It types the command at their prompt and runs it. mcp__titan__terminal_read shows what their terminal \
-shows: read it after running something when you need the output or to check it worked, and when they ask about their terminal. \
-When a command ran fine, end your turn without replying: the user watches it run. Reply when it failed or couldn't run, saying why. A message may begin with [Benji sits on …]: the window the user is looking at now and its folder, which can differ \
+pub const PROMPT: &str = "You run inside Benji, which sits on the user's terminal. Your Bash runs in a shell of your own, \
+which the user doesn't see. When they ask you to run something (a command, their tests, lint, a build, one of their aliases), \
+run it in their terminal with mcp__titan__terminal_run (load it with ToolSearch), not in your Bash, even when you will act on \
+what it prints, as in \"run the tests and fix what fails\". It types the command at their prompt and runs it, where they watch. \
+mcp__titan__terminal_read shows what their terminal shows: read it after running something for the output or to check it \
+worked (a long command may still be running: read again), and when they ask about their terminal. Keep your Bash for your own \
+work: reading and searching files, git, and checks nobody asked to see. When they only asked to run a command and it ran fine, \
+end your turn without replying: they watched it run. Reply when it failed or couldn't run, saying why. A message may begin with [Benji sits on …]: the window the user is looking at now and its folder, which can differ \
 from your working folder and from where earlier messages were. Answer about that window, and work in that folder (cd there) when \
 asked to do something; the terminal tools work only when it sits on a terminal. mcp__titan__window_screenshot gives a picture of \
 that window, whatever app it is: look with it when they ask about what they see there and no other tool reads it. When the user works in Neovim in that \

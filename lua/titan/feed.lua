@@ -938,6 +938,11 @@ function F:focus_prompt()
     vim.cmd("startinsert!")
     return
   end
+  -- Its prompt's window is gone (closed by hand, or the feed came back in a
+  -- window on its own): show the feed again, which makes one.
+  if vim.api.nvim_buf_is_valid(self.prompt) and vim.api.nvim_buf_is_valid(self.buf) then
+    self:show()
+  end
 end
 
 -- The window in this tab showing a buffer marked `var` (a feed or a prompt).
