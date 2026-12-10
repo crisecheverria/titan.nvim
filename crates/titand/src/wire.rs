@@ -11,7 +11,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use titan_core::feed::{Detail, FeedItem, ItemKind, Question};
+use titan_core::feed::{Attachment, Detail, FeedItem, ItemKind, Question};
 use titan_core::session::{AgentSession, AgentState};
 
 pub fn now_ms() -> f64 {
@@ -26,6 +26,12 @@ pub fn questions(questions: &[Question]) -> Value {
         json!({ "question": q.question, "header": q.header, "multi": q.multi_select, "options": options })
     };
     Value::Array(questions.iter().map(one).collect())
+}
+
+/// The files a message carries (`attachments`, paths dropped on the
+/// prompt): pictures as pictures, the rest as paths Claude reads.
+pub fn attachments(c: &Value) -> Vec<Attachment> {
+    c["attachments"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(titan_core::feed::attach_path).collect()).unwrap_or_default()
 }
 
 pub fn item(item: &FeedItem) -> Value {
@@ -76,6 +82,14 @@ pub fn item(item: &FeedItem) -> Value {
         if let Some(s) = val {
             o.insert(k.into(), s.clone().into());
         }
+    }
+    // What a message carried, by name, for its row.
+    if !item.attachments.is_empty() {
+        o.insert("attachments".into(), json!(item.attachments.iter().map(Attachment::label).collect::<Vec<_>>()));
+    }
+    // The pictures a tool handed back, as files, for a viewer that can draw them.
+    if !item.pictures.is_empty() {
+        o.insert("pictures".into(), json!(item.pictures));
     }
     v
 }

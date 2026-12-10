@@ -86,7 +86,7 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 
 | | |
 |---|---|
-| `:Titan` | The session list: those that need you first (⚑), then those with news (●), then the newest. Opening a session moves its tab into the session's folder (`:tcd`), so file links, `:!git` and the statusline match it; `follow_folder = false` turns that off |
+| `:Titan` | The session list: those that need you first (⚑), then those with news (●), then the newest. Opening a session puts its feed and prompt in the session's folder, so file links, `:!git` and the statusline there match it: only those two buffers on Neovim 0.13 (`:bcd`), the whole tab before (`:tcd`). `follow_folder = "tab"` always moves the tab; `false` turns it off |
 | `:Titan new [dir]` | Starts a new session in `dir`; without one, asks which folder (Neovim's, to start with) |
 | `:Titan next` | Opens the next session that needs you or has news |
 | `:Titan rename [title]` | Renames the session in view, or asks for the new name |
@@ -104,7 +104,7 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 | `:Titan workers` | The session in view's summary, its workers and its timers and watches |
 | `:Titan mcp` | The session in view's MCP servers, as Claude reported them when it started: connected (✓), needs sign-in (⚑), failed (✗). `<CR>` shows a server's tools; `s` opens `claude` with `/mcp` in the session's folder, as its account, to sign in (the session picks the server up once restarted) |
 | `:Titan restart` | Ends titand and starts the build on disk, as after a rebuild. Sessions keep running, and the feeds open come back |
-| `:Titan build` | Builds titand and its helpers in the plugin's folder (`cargo build --release`), as after an update; then `:Titan restart` |
+| `:Titan build` | Builds titand and its helpers in the plugin's folder (`cargo build --release`), as after an update; then `:Titan restart`. On Neovim 0.12+ a progress message says which crate it compiles |
 | `:Titan close` | Closes the feed in view; the session keeps running |
 | `:Titan end` | Ends the session in view |
 | `:Titan stats` | Shows how late the feed in view is drawing |
@@ -123,6 +123,7 @@ In the prompt box:
 |---|---|
 | `<C-s>` (or `<CR>` in normal mode) | Sends the message |
 | `<M-CR>` | Sends it after the current turn ends |
+| `<M-x>` | Removes the files dropped on the prompt |
 | `<C-c>` | Interrupts |
 | `<M-a>` / `<M-A>` / `<M-d>` | Allows once, allows always, or denies what waits on you, without leaving the prompt (in the feed too) |
 | `<M-g>` | Goes to what waits on you: its change for an edit, else its line in the feed |
@@ -305,7 +306,10 @@ require("titan").setup({
   socket = nil,          -- titand's socket; nil: its default
   cmd = { "titand" },    -- how to start titand (default: the plugin's own build)
   notify = true,         -- notices for sessions you aren't looking at
-  follow_folder = true,  -- opening a session :tcd's its tab into the session's folder
+  follow_folder = true,  -- the feed and prompt go to the session's folder (:bcd on 0.13, else the tab's :tcd); "tab": always the tab
+  pictures = 12,         -- a tool's pictures drawn this many rows tall (Neovim 0.13, kitty/Ghostty/Rex); false: a row with the path
+  drops = true,          -- files dropped on the prompt are attached (pictures as pictures); <M-x> removes them; false: pasted as text
+  lists = nil,           -- added to vim.ui.select's options for :Titan and :Titan spaces; nil: with Snacks, your picker layout, whole
   auto_diff = true,      -- an edit Claude asks to make opens before/after in a tab
   -- ask = function(prompt, choices, done) ... end: how questions are put to you
 })

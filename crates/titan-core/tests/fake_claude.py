@@ -23,6 +23,7 @@
 # "sh LABEL CMD" runs CMD as the Bash tool would, into $FAKE_MCP_DIR/LABEL.txt.
 # "ask {json}" asks the person with AskUserQuestion ({json} is its input),
 # and the turn ends saying what was answered, or that it was refused.
+import base64
 import json, os, select, subprocess, sys, time
 
 try:
@@ -284,6 +285,20 @@ def sh_turn(text):
     send({"type": "result", "subtype": "success", "total_cost_usd": 0})
 
 
+def picture_turn(text):
+    # "picture PATH": reads the PNG at PATH as Claude's Read does an image,
+    # and hands it back as a picture in the tool result.
+    path = text.split(" ", 1)[1].strip()
+    use = "tu-pic-%d" % time.time_ns()
+    send({"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": use, "name": "Read", "input": {"file_path": path}}]}})
+    data = base64.b64encode(open(path, "rb").read()).decode()
+    send({"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": use, "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]}]}})
+    send({"type": "result", "subtype": "success", "total_cost_usd": 0})
+
+
 def on_message(e):
     global turns
     t = e.get("type")
@@ -353,6 +368,10 @@ def on_message(e):
     if text.startswith("mcp ") and running is None:
         send(dict(e, isReplay=True))
         mcp_turn(text)
+        return
+    if text.startswith("picture ") and running is None:
+        send(dict(e, isReplay=True))
+        picture_turn(text)
         return
     if text.startswith("sh ") and running is None:
         send(dict(e, isReplay=True))

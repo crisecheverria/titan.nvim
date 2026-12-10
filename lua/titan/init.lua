@@ -58,8 +58,23 @@ M.config = {
   frame_ms = 16,
   -- Notices for sessions you aren't looking at.
   notify = true,
-  -- Opening a session moves its tab into the session's folder (:tcd).
+  -- Opening a session puts its feed and prompt in the session's folder:
+  -- only them on Neovim 0.13 (:bcd), the whole tab before (:tcd). "tab":
+  -- the whole tab always. false: neither.
   follow_folder = true,
+  -- Pictures a tool hands back (a screenshot, a PNG Claude reads), drawn in
+  -- the feed this many rows tall: Neovim 0.13 in a terminal that shows
+  -- pictures (kitty, Ghostty, Rex). false: only a row saying where it is.
+  pictures = 12,
+  -- Files dropped on the prompt are attached to the next message, not typed
+  -- as paths: a picture as one Claude sees, the rest for it to read. They
+  -- show above the prompt; <M-x> removes them. false: pasted as text.
+  drops = true,
+  -- What :Titan and :Titan spaces add to vim.ui.select's options, to open
+  -- their lists as your picker should. nil: with Snacks, your own picker
+  -- layout, whole (as Snacks.picker.files opens), not its small one for
+  -- choices; other pickers as they are.
+  lists = nil,
   -- An edit Claude asks to make opens before and after in a tab of its own,
   -- where a, A and d answer it.
   auto_diff = true,
@@ -186,6 +201,7 @@ local function on_line(m)
     C.feeds[m.session]:receive(m)
   elseif t == "sessions" then
     C.sessions = m.sessions
+    vim.schedule(M.follow_open)
     vim.cmd("redrawstatus")
     M.inbox_refresh()
     M.workers_draw()
@@ -302,7 +318,8 @@ function M.connect(tries)
     if (block and block ~= "") or (pane and pane ~= "") then
       pipe:write(vim.json.encode({ op = "here", rex_block = block, tmux_pane = pane }) .. "\n")
     end
-    pipe:write(vim.json.encode({ op = "focus", focused = true, rex_block = block, tmux_pane = pane }) .. "\n")
+    local focus = { op = "focus", focused = true, rex_block = block, tmux_pane = pane }
+    pipe:write(vim.json.encode(focus) .. "\n")
     for _, line in ipairs(C.outbox) do
       pipe:write(line)
     end
@@ -321,6 +338,19 @@ function M.connect(tries)
   end)
 end
 
+-- vim.ui.select's options for a list of sessions or Spaces: `lists`, else
+-- for Snacks, its own picker layout without a preview, every row of it.
+local function list_opts(opts)
+  local extra = M.config.lists
+  if extra == nil and package.loaded.snacks and _G.Snacks and Snacks.picker then
+    local ok, preset = pcall(function()
+      return Snacks.picker.config.get({}).layout.preset
+    end)
+    extra = { snacks = { layout = { preset = (ok and preset) or "default", preview = false, config = function() end } } }
+  end
+  return vim.tbl_extend("force", opts, extra or {})
+end
+
 -- :Titan build: builds titand, titan-mcp and titan-agentd in the plugin's
 -- folder (`cargo build --release`), as when it's first used; after an
 -- update, then :Titan restart. `done` runs once it's built.
@@ -337,20 +367,52 @@ function M.build(done)
     return
   end
   building = { done }
-  vim.notify("Titan: building titand (cargo build --release); the first build takes a few minutes…")
-  vim.system({ "cargo", "build", "--release" }, { cwd = ROOT, text = true }, function(r)
+  -- On Neovim 0.12+ the build is one progress message that says which
+  -- crate cargo compiles; older ones get a notice at the start and the end.
+  local shown = vim.fn.has("nvim-0.12") == 1
+  local id
+  local function progress(status, text)
+    if shown then
+      shown, id = pcall(vim.api.nvim_echo, { { text } }, status ~= "running",
+        { kind = "progress", id = id, source = "titan", title = "titand", status = status })
+    end
+    return shown
+  end
+  if not progress("running", "building (cargo build --release); the first build takes a few minutes…") then
+    vim.notify("Titan: building titand (cargo build --release); the first build takes a few minutes…")
+  end
+  local said, partial = {}, ""
+  local function heard(_, data)
+    if not data then
+      return
+    end
+    local lines = vim.split(partial .. data, "\n", { plain = true })
+    partial = table.remove(lines)
+    for _, line in ipairs(lines) do
+      said[#said + 1] = line
+      local crate = line:match("^%s*Compiling (%S+ v%S+)")
+      if crate then
+        vim.schedule(function() progress("running", "compiling " .. crate) end)
+      end
+    end
+  end
+  vim.system({ "cargo", "build", "--release" }, { cwd = ROOT, text = true, stderr = heard }, function(r)
     vim.schedule(function()
       local waiting = building
       building = nil
+      said[#said + 1] = partial
       if r.code ~= 0 then
-        local said = vim.split(vim.trim(r.stderr or ""), "\n")
+        progress("failed", "didn't build")
         local tail = table.concat(vim.list_slice(said, math.max(1, #said - 5)), "\n")
-        return vim.notify("Titan: titand didn't build:\n" .. tail, vim.log.levels.ERROR)
+        return vim.notify("Titan: titand didn't build:\n" .. vim.trim(tail), vim.log.levels.ERROR)
       end
       if M.config.cmd and M.config.cmd[1] == "titand" then
         M.config.cmd = default_cmd()
       end
-      vim.notify(C.pipe and "Titan: titand built; :Titan restart starts it" or "Titan: titand built")
+      local built = C.pipe and "built; :Titan restart starts it" or "built"
+      if not progress("success", built) then
+        vim.notify("Titan: titand " .. built)
+      end
       for _, f in ipairs(waiting) do
         if f then
           f()
@@ -376,11 +438,25 @@ function M.restart()
   end)
 end
 
--- Moves this tab into the session's folder, so its file links, :!git,
--- pickers and the statusline speak of the same project Claude works in.
+-- Puts the feed and its prompt in the session's folder, so file links,
+-- :!git, pickers and the statusline there speak of the project Claude
+-- works in. With :bcd (Neovim 0.13) only those two buffers move, and the
+-- tab's other windows keep their folder; before, the whole tab moves.
 -- Other tabs keep their own folder.
-local function follow(cwd)
-  if not M.config.follow_folder or not cwd or cwd == "" or vim.fn.isdirectory(cwd) == 0 then
+local function follow(feed, cwd)
+  local how = M.config.follow_folder
+  if not how or not cwd or cwd == "" or vim.fn.isdirectory(cwd) == 0 then
+    return
+  end
+  if how ~= "tab" and vim.fn.exists(":bcd") == 2 then
+    local want = vim.fn.fnamemodify(cwd, ":p")
+    for _, b in ipairs({ feed.buf, feed.prompt }) do
+      -- Its own, even when the tab's is the same: a :tcd! later keeps it.
+      if vim.api.nvim_buf_is_valid(b) and (vim.fn.haslocaldir(-1, -1, b) ~= 1 or vim.fn.fnamemodify(vim.fn.getcwd(-1, -1, b), ":p") ~= want) then
+        vim.api.nvim_buf_call(b, function() vim.cmd.bcd(vim.fn.fnameescape(cwd)) end)
+      end
+    end
+    feed.followed = true
     return
   end
   if vim.fn.fnamemodify(vim.fn.getcwd(-1, 0), ":p") == vim.fn.fnamemodify(cwd, ":p") then
@@ -388,6 +464,22 @@ local function follow(cwd)
   end
   vim.cmd.tcd(vim.fn.fnameescape(cwd))
   vim.notify("Titan: this tab is now in " .. vim.fn.fnamemodify(cwd, ":~"))
+end
+
+-- Feeds opened before titand's list had their session (brought back by
+-- :restart or a session file, before titand answered): their session's
+-- folder once it has. With :bcd only; a tab's folder came back with the
+-- session file.
+function M.follow_open()
+  if not M.config.follow_folder or M.config.follow_folder == "tab" or vim.fn.exists(":bcd") ~= 2 then
+    return
+  end
+  for key, feed in pairs(C.feeds) do
+    local s = not feed.followed and by_key(key)
+    if s and s.cwd then
+      follow(feed, s.cwd)
+    end
+  end
 end
 
 -- Opens session `key`'s feed in the current window. `cwd`: the session's
@@ -402,7 +494,7 @@ function M.open(key, cwd)
   end
   feed.cwd = (s and s.cwd) or cwd or feed.cwd
   feed:show()
-  follow(s and s.cwd or cwd)
+  follow(feed, s and s.cwd or cwd)
 end
 
 -- A new session in `dir`; without one, asks which folder (Neovim's to start
@@ -480,7 +572,7 @@ function M.pick()
   if #list == 0 then
     return vim.notify("Titan: no sessions yet. :Titan new starts one.")
   end
-  vim.ui.select(list, { prompt = "Titan sessions", format_item = label }, function(s)
+  vim.ui.select(list, list_opts({ prompt = "Titan sessions", format_item = label }), function(s)
     if s then
       M.open(s.key)
     end
@@ -732,7 +824,7 @@ function M.spaces(then_board)
   if #C.spaces == 0 then
     return vim.notify("Titan: no Spaces yet. :Titan space makes one.")
   end
-  vim.ui.select(C.spaces, { prompt = "Titan Spaces", format_item = space_label }, function(sp)
+  vim.ui.select(C.spaces, list_opts({ prompt = "Titan Spaces", format_item = space_label }), function(sp)
     if not sp then
       return
     end
@@ -1208,6 +1300,9 @@ end
 
 function M.setup(opts)
   M.config = vim.tbl_extend("force", M.config, opts or {})
+  Feed.drops = M.config.drops ~= false
+  local rows = M.config.pictures
+  require("titan.pictures").rows = (rows == true and 12) or (type(rows) == "number" and rows > 0 and rows) or false
   local subs = {
     new = M.new,
     next = M.next,
@@ -1289,7 +1384,8 @@ function M.setup(opts)
       group = group,
       callback = function()
         if C.pipe then
-          C:request({ op = "focus", focused = focused, rex_block = vim.env.REX_BLOCK, tmux_pane = vim.env.TMUX_PANE })
+          local focus = { op = "focus", focused = focused, rex_block = vim.env.REX_BLOCK, tmux_pane = vim.env.TMUX_PANE }
+          C:request(focus)
         end
       end,
     })

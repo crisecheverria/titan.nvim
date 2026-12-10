@@ -12,6 +12,28 @@ F.__index = F
 
 local uv = vim.uv
 local ns = vim.api.nvim_create_namespace("titan_feed")
+local Pictures = require("titan.pictures")
+local Drop = require("titan.drop")
+local attach_ns = vim.api.nvim_create_namespace("titan_attach")
+
+-- Each prompt buffer's feed, for a paste to find the feed it is for.
+local by_prompt = {}
+
+-- Files dropped on a prompt are attached, not typed: a terminal pastes a
+-- drop as paths (drop.lua). F.drops = false: pasted as text.
+F.drops = true
+local paste = vim.paste
+vim.paste = function(lines, phase)
+  local feed = by_prompt[vim.api.nvim_get_current_buf()]
+  if feed and F.drops and phase == -1 then
+    local paths = Drop.paths(table.concat(lines, "\n"))
+    if paths then
+      feed:attach(paths)
+      return true
+    end
+  end
+  return paste(lines, phase)
+end
 
 local function now_ms()
   local s, us = uv.gettimeofday()
@@ -84,13 +106,35 @@ local function diffable(item)
   return item.kind == "permission" and item.path ~= nil and (item.old ~= nil or item.content ~= nil)
 end
 
--- Lines for one item; `open` shows a folded item whole.
+-- A tool result's pictures, each a row and the blank rows it is drawn on:
+-- added to `out`, and where each one is, for drawing and gf.
+local function render_pictures(item, out)
+  local where = {}
+  for _, path in ipairs(item.pictures or {}) do
+    local w, h = Pictures.png_size(path)
+    out[#out + 1] = ("      ▣ picture%s · gf opens it"):format(w and (" %d×%d"):format(w, h) or "")
+    local rows = Pictures.rows_for(path)
+    where[#where + 1] = { path = path, label = #out - 1, offset = #out, rows = rows }
+    for _ = 1, rows do
+      out[#out + 1] = ""
+    end
+  end
+  return where
+end
+
+-- Lines for one item; `open` shows a folded item whole. Second: where its
+-- pictures are, for a tool result that has some.
 local function render(item, open)
   local k = item.kind
   if k == "user" then
     local out = { "" }
-    for _, l in ipairs(split(item.text)) do
-      out[#out + 1] = "> " .. l
+    if (item.text or "") ~= "" or not item.attachments then
+      for _, l in ipairs(split(item.text)) do
+        out[#out + 1] = "> " .. l
+      end
+    end
+    if type(item.attachments) == "table" and #item.attachments > 0 then
+      out[#out + 1] = "> 📎 " .. table.concat(item.attachments, " · ")
     end
     return out
   elseif k == "assistant" then
@@ -116,14 +160,24 @@ local function render(item, open)
     return { line }
   elseif k == "tool_result" then
     local lines = split(item.text)
-    local head = item.is_error and ("    ⎿ error: " .. (lines[1] or "")) or ("    ⎿ %d lines"):format(#lines)
-    if not open then
-      return { head }
+    local pictures = #(item.pictures or {})
+    local text = vim.trim(item.text or "") ~= ""
+    local head
+    if item.is_error then
+      head = "    ⎿ error: " .. (lines[1] or "")
+    elseif pictures > 0 and not text then
+      head = pictures == 1 and "    ⎿ a picture" or ("    ⎿ %d pictures"):format(pictures)
+    else
+      head = ("    ⎿ %d lines"):format(#lines)
     end
-    local out = { head, "```" }
-    vim.list_extend(out, lines)
-    out[#out + 1] = "```"
-    return out
+    local out = { head }
+    if open and text then
+      out[#out + 1] = "```"
+      vim.list_extend(out, lines)
+      out[#out + 1] = "```"
+    end
+    -- Pictures show folded or not: they are what the result is for.
+    return out, render_pictures(item, out)
   elseif is_question(item) then
     return render_questions(item)
   elseif k == "permission" then
@@ -156,6 +210,7 @@ function F.new(client, key, title, frame_ms)
     key = key,
     frame_ms = frame_ms or 16,
     blocks = {},
+    pic_blocks = {}, -- ids of blocks with pictures
     queue = {},
     stats = { lag = {}, apply = {}, messages = 0 },
   }, F)
@@ -176,13 +231,15 @@ function F.new(client, key, title, frame_ms)
   vim.bo[self.prompt].bufhidden = "hide"
   vim.b[self.buf].titan_feed = key
   vim.b[self.prompt].titan_prompt = key
+  by_prompt[self.prompt] = self
   self:keys()
   local group = vim.api.nvim_create_augroup("titan_jump_" .. key, { clear = true })
-  vim.api.nvim_create_autocmd({ "WinScrolled", "WinResized", "CursorMoved", "BufWinEnter", "BufWinLeave", "WinClosed" }, {
+  vim.api.nvim_create_autocmd({ "WinScrolled", "WinResized", "CursorMoved", "BufWinEnter", "BufWinLeave", "WinClosed", "TabEnter", "VimResized" }, {
     group = group,
     callback = function()
       vim.schedule(function()
         self:jump_button()
+        self:place_pictures()
       end)
     end,
   })
@@ -195,12 +252,47 @@ function F.new(client, key, title, frame_ms)
         self.timer = nil
       end
       client:closed(key)
+      by_prompt[self.prompt] = nil
+      self.pic_blocks = {}
+      self:place_pictures()
       if vim.api.nvim_buf_is_valid(self.prompt) then
         vim.api.nvim_buf_delete(self.prompt, { force = true })
       end
     end,
   })
   return self
+end
+
+-- Files for the next message: `paths` added to them, or nil to clear them.
+-- They show above the prompt, by name.
+function F:attach(paths)
+  if paths == nil then
+    self.attached = nil
+  else
+    self.attached = self.attached or {}
+    for _, path in ipairs(paths) do
+      if not vim.tbl_contains(self.attached, path) then
+        self.attached[#self.attached + 1] = path
+      end
+    end
+  end
+  if not vim.api.nvim_buf_is_valid(self.prompt) then
+    return
+  end
+  vim.api.nvim_buf_clear_namespace(self.prompt, attach_ns, 0, -1)
+  if self.attached and #self.attached > 0 then
+    local names = vim.tbl_map(function(path) return vim.fn.fnamemodify(path, ":t") end, self.attached)
+    vim.api.nvim_buf_set_extmark(self.prompt, attach_ns, 0, 0, {
+      virt_lines = { { { "📎 " .. table.concat(names, " · ") .. "   <M-x> removes them", "Comment" } } },
+      virt_lines_above = true,
+    })
+    -- The line above the first shows only with the window at its top.
+    for _, win in ipairs(vim.fn.win_findbuf(self.prompt)) do
+      vim.api.nvim_win_call(win, function()
+        vim.fn.winrestview({ topline = 1, topfill = 1 })
+      end)
+    end
+  end
 end
 
 function F:request(op)
@@ -213,7 +305,8 @@ function F:keys()
   local function send(queue)
     return function()
       local text = table.concat(vim.api.nvim_buf_get_lines(p, 0, -1, false), "\n")
-      if not text:match("%S") then
+      local files = self.attached or {}
+      if not text:match("%S") and #files == 0 then
         return
       end
       -- Claude reads nothing new while it waits on a question or a
@@ -223,7 +316,8 @@ function F:keys()
         return self:to_pending(waiting, row)
       end
       vim.api.nvim_buf_set_lines(p, 0, -1, false, {})
-      self:request({ op = queue and "queue" or "send", text = text })
+      self:request({ op = queue and "queue" or "send", text = text, attachments = #files > 0 and files or nil })
+      self:attach(nil)
       self.sent_at = uv.hrtime()
       self:winbar()
     end
@@ -231,6 +325,9 @@ function F:keys()
   vim.keymap.set({ "i", "n" }, "<C-s>", send(false), { buffer = p, desc = "Titan: send" })
   vim.keymap.set("n", "<CR>", send(false), { buffer = p, desc = "Titan: send" })
   vim.keymap.set({ "i", "n" }, "<M-CR>", send(true), { buffer = p, desc = "Titan: send after this turn" })
+  vim.keymap.set({ "i", "n" }, "<M-x>", function()
+    self:attach(nil)
+  end, { buffer = p, desc = "Titan: drop the attached files" })
   for _, buf in ipairs({ b, p }) do
     vim.keymap.set({ "i", "n" }, "<C-c>", function()
       self:request({ op = "interrupt" })
@@ -282,8 +379,15 @@ function F:keys()
   end, { buffer = p, expr = true, desc = "Titan: a slash command" })
   vim.keymap.set("n", "gf", function()
     local b0 = self:block_at_cursor()
-    if b0 and b0.item.file then
-      vim.cmd("wincmd p | edit " .. vim.fn.fnameescape(b0.item.file))
+    local picture = self:picture_at_cursor()
+    if picture then
+      -- In the Mac's (or the desktop's) own viewer.
+      vim.ui.open(picture)
+    elseif b0 and b0.item.file then
+      -- Made whole here, in the feed's folder (:bcd), before the other
+      -- window's folder applies.
+      local file = vim.fn.fnamemodify(b0.item.file, ":p")
+      vim.cmd("wincmd p | edit " .. vim.fn.fnameescape(file))
     else
       vim.cmd("normal! gF")
     end
@@ -311,8 +415,8 @@ function F:append(items)
   local lines, starts = {}, {}
   for _, item in ipairs(items) do
     if item.parent == nil then -- a subagent's own items aren't the conversation's
-      local r = render(item, false)
-      starts[#starts + 1] = { item = item, offset = #lines, n = #r }
+      local r, pics = render(item, false)
+      starts[#starts + 1] = { item = item, offset = #lines, n = #r, pics = pics }
       vim.list_extend(lines, r)
     end
   end
@@ -322,7 +426,10 @@ function F:append(items)
   self:set_lines(at, at, lines)
   for _, s in ipairs(starts) do
     local mark = vim.api.nvim_buf_set_extmark(self.buf, ns, at + s.offset, 0, { right_gravity = false })
-    self.blocks[s.item.id] = { item = s.item, mark = mark, n = s.n, open = false }
+    self.blocks[s.item.id] = { item = s.item, mark = mark, n = s.n, open = false, pics = s.pics }
+    if s.pics and #s.pics > 0 then
+      self.pic_blocks[s.item.id] = true
+    end
   end
   vim.api.nvim_buf_set_extmark(self.buf, ns, at + #lines, 0, { id = self.tail, right_gravity = false })
 end
@@ -330,9 +437,11 @@ end
 function F:redraw(id)
   local b = self.blocks[id]
   local row = self:row_of(id)
-  local lines = render(b.item, b.open)
+  local lines, pics = render(b.item, b.open)
   self:set_lines(row, row + b.n, lines)
   b.n = #lines
+  b.pics = pics
+  self.pic_blocks[id] = (pics and #pics > 0) or nil
   vim.api.nvim_buf_set_extmark(self.buf, ns, row, 0, { id = b.mark, right_gravity = false })
 end
 
@@ -350,6 +459,7 @@ function F:reset(items)
   vim.api.nvim_buf_clear_namespace(self.buf, ns, 0, -1)
   self:set_lines(0, -1, { "" })
   self.blocks = {}
+  self.pic_blocks = {}
   self.tail = vim.api.nvim_buf_set_extmark(self.buf, ns, 0, 0, { right_gravity = false })
   self:append(items)
 end
@@ -359,11 +469,20 @@ function F:stream_set(text)
   self:set_lines(at, -1, text == "" and { "" } or vim.list_extend({ "" }, split(text)))
 end
 
+-- Neovim 0.13 takes the text as one string, faster than splitting it into
+-- lines first; older ones say no once, and get the lines from then on.
+local takes_text = nil
+
 function F:stream_add(text)
   local last = vim.api.nvim_buf_line_count(self.buf) - 1
   local col = #vim.api.nvim_buf_get_lines(self.buf, last, last + 1, false)[1]
   vim.bo[self.buf].modifiable = true
-  vim.api.nvim_buf_set_text(self.buf, last, col, last, col, split(text))
+  if takes_text ~= false then
+    takes_text = pcall(vim.api.nvim_buf_set_text, self.buf, last, col, last, col, text)
+  end
+  if not takes_text then
+    vim.api.nvim_buf_set_text(self.buf, last, col, last, col, split(text))
+  end
   vim.bo[self.buf].modifiable = false
 end
 
@@ -552,6 +671,66 @@ function F:flush()
   self:winbar()
   self:follow_diff()
   self:jump_button()
+  self:place_pictures()
+end
+
+-- Pictures ---------------------------------------------------------------------
+
+-- Each picture of this feed wholly in view in a window of this tab, drawn
+-- on its blank rows; the others hidden.
+function F:place_pictures()
+  local owner = "feed:" .. self.key .. ":"
+  if not next(self.pic_blocks) then
+    if self.had_pictures then
+      self.had_pictures = false
+      Pictures.show(owner, {})
+    end
+    return
+  end
+  if not Pictures.can_draw() then
+    return
+  end
+  self.had_pictures = true
+  local want = {}
+  if vim.api.nvim_buf_is_valid(self.buf) then
+    local tab = vim.api.nvim_get_current_tabpage()
+    for _, win in ipairs(vim.fn.win_findbuf(self.buf)) do
+      if vim.api.nvim_win_get_tabpage(win) == tab then
+        local top, bottom = vim.fn.line("w0", win), vim.fn.line("w$", win)
+        local width = vim.api.nvim_win_get_width(win)
+        for id in pairs(self.pic_blocks) do
+          local b = self.blocks[id]
+          local row = b and self:row_of(id)
+          for k, pic in ipairs(b and b.pics or {}) do
+            local first = row + pic.offset + 1
+            if pic.rows > 0 and first >= top and first + pic.rows - 1 <= bottom then
+              local pos = vim.fn.screenpos(win, first, 1)
+              if pos.row > 0 then
+                want[owner .. win .. ":" .. id .. ":" .. k] = { path = pic.path, opts = Pictures.place(pic.path, pos.row, pos.col, width) }
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  Pictures.show(owner, want)
+end
+
+-- The picture under the cursor, or the block's first.
+function F:picture_at_cursor()
+  local b, _, row = self:block_at_cursor()
+  if not b or not b.pics or #b.pics == 0 then
+    return nil
+  end
+  local here = vim.api.nvim_win_get_cursor(0)[1] - 1 - row
+  local pick = b.pics[1]
+  for _, pic in ipairs(b.pics) do
+    if pic.label <= here then
+      pick = pic
+    end
+  end
+  return pick.path
 end
 
 -- Jump to the latest ---------------------------------------------------------
@@ -671,6 +850,7 @@ function F:toggle()
     b.open = not b.open
     self:redraw(id)
     vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+    self:place_pictures()
   end
 end
 
@@ -1003,9 +1183,13 @@ local PROMPT_HEIGHT = 6
 
 -- The prompt's height stays when Neovim evens out windows: a terminal
 -- resized, a split opened or closed. :resize still changes it. Only this
--- window's: windows opened later don't take it on.
+-- window's: windows opened later don't take it on. On Neovim 0.13 it is
+-- pinned too: :only keeps it; only closing it by name closes it.
 local function fix_height(win)
   vim.api.nvim_set_option_value("winfixheight", true, { scope = "local", win = win })
+  if vim.fn.exists("+winpinned") == 1 then
+    vim.api.nvim_set_option_value("winpinned", true, { scope = "local", win = win })
+  end
 end
 
 -- Shows the feed with its prompt under it. Switching sessions reuses the

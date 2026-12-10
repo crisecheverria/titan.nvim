@@ -46,6 +46,113 @@ end), "the reply is drawn and the turn ends")
 local lines = vim.api.nvim_buf_get_lines(feed.buf, 0, -1, false)
 check(vim.tbl_contains(lines, "> " .. text), "the message shows as a quote")
 
+-- A picture a tool hands back: a row in the feed, drawn on the rows kept
+-- under it. Headless has no terminal to draw in, so vim.ui.img is a
+-- recorder here and the terminal is taken to show pictures.
+if not flood then
+  local Pictures = require("titan.pictures")
+  local placed, sent = {}, 0
+  local img_was = rawget(vim.ui, "img")
+  vim.ui.img = {
+    set = function(data_or_id, opts)
+      if type(data_or_id) == "string" then
+        sent = sent + 1
+        placed[sent] = vim.deepcopy(opts)
+        return sent
+      end
+      placed[data_or_id] = vim.tbl_extend("force", placed[data_or_id], opts)
+      return data_or_id
+    end,
+    del = function(id) placed[id] = nil return true end,
+  }
+  Pictures._assume(true)
+  Pictures.rows = 4
+  local png = vim.fs.dirname(project) .. "/shot.png"
+  local f = io.open(png, "wb")
+  f:write(vim.base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="))
+  f:close()
+  C:request({ op = "send", session = keys[1], text = "picture " .. png })
+  local function feed_text() return table.concat(vim.api.nvim_buf_get_lines(feed.buf, 0, -1, false), "\n") end
+  check(wait(10000, function() return feed_text():find("▣ picture 1×1", 1, true) ~= nil end), "a picture a tool hands back has a row: " .. feed_text():sub(-300))
+  check(feed_text():find("⎿ a picture", 1, true) ~= nil, "its result says it is a picture")
+  local function count() local n = 0 for _ in pairs(placed) do n = n + 1 end return n end
+  check(wait(3000, function() return count() == 1 end), "it is drawn: " .. vim.inspect(placed))
+  local fwin = vim.fn.win_findbuf(feed.buf)[1]
+  local _, at = next(placed)
+  local label
+  for i, l in ipairs(vim.api.nvim_buf_get_lines(feed.buf, 0, -1, false)) do
+    if l:find("▣ picture", 1, true) then label = i end
+  end
+  local below = vim.fn.screenpos(fwin, label + 1, 1)
+  check(at.row == below.row and at.height == 4 and at.width == nil, "on the rows under its row, 4 tall: " .. vim.inspect(at) .. " " .. vim.inspect(below))
+  check(vim.tbl_contains(vim.api.nvim_buf_get_lines(feed.buf, label, label + 4, false), "") and
+    table.concat(vim.api.nvim_buf_get_lines(feed.buf, label, label + 5, false)) == "", "which are kept blank, and one more")
+  -- Too small a window to show it whole: hidden, not drawn over the next.
+  local height = vim.api.nvim_win_get_height(fwin)
+  -- (Headless, nothing is drawn, so Neovim fires no WinResized or
+  -- WinScrolled: they're fired here as a screen would.)
+  vim.api.nvim_win_call(fwin, function() vim.cmd("resize 3") end)
+  vim.api.nvim_exec_autocmds("WinResized", {})
+  check(wait(2000, function() return count() == 0 end), "a window too small for it hides it")
+  vim.api.nvim_win_call(fwin, function() vim.cmd("resize " .. height) vim.cmd("normal! Gzb") end)
+  vim.api.nvim_exec_autocmds("WinScrolled", {})
+  check(wait(2000, function() return count() == 1 end), "and shows it again when there's room")
+  -- gf on it opens it in the desktop's viewer.
+  local opened
+  local open_was = vim.ui.open
+  vim.ui.open = function(path) opened = path end
+  vim.api.nvim_set_current_win(fwin)
+  vim.api.nvim_win_set_cursor(fwin, { label, 0 })
+  vim.api.nvim_feedkeys("gf", "x", false)
+  vim.ui.open = open_was
+  check(opened ~= nil and opened:find("titan%-pictures") ~= nil and vim.fn.readblob(opened) == vim.fn.readblob(png), "gf on it opens the picture: " .. tostring(opened))
+  Pictures.rows = 12
+  Pictures._assume(nil)
+  vim.ui.img = img_was
+  feed:focus_prompt()
+end
+
+-- Files dropped on the prompt: a terminal pastes their paths (escaped or
+-- quoted); they're attached, shown above it, and go with the message.
+if not flood then
+  local dir = vim.fs.dirname(project)
+  local notes = dir .. "/my notes.txt"
+  vim.fn.writefile({ "hi" }, notes)
+  local png = dir .. "/shot.png"
+  local dropped = "'" .. png .. "' " .. notes:gsub(" ", "\\ ")
+  vim.api.nvim_set_current_win(vim.fn.win_findbuf(feed.prompt)[1])
+  vim.paste({ dropped }, -1)
+  check(feed.attached and #feed.attached == 2 and feed.attached[1] == png and feed.attached[2] == notes, "a drop's paths are attached: " .. vim.inspect(feed.attached))
+  check(table.concat(vim.api.nvim_buf_get_lines(feed.prompt, 0, -1, false)) == "", "not typed into the prompt")
+  local function above()
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(feed.prompt, -1, 0, -1, { details = true })) do
+      for _, l in ipairs(m[4].virt_lines or {}) do
+        if l[1][1]:find("📎", 1, true) then return l[1][1] end
+      end
+    end
+    return ""
+  end
+  check(above():find("📎 shot.png · my notes.txt", 1, true) ~= nil, "they show above the prompt: " .. above())
+  vim.paste({ "look at these" }, -1)
+  check(table.concat(vim.api.nvim_buf_get_lines(feed.prompt, 0, -1, false)):find("look at these", 1, true) ~= nil, "an ordinary paste is still text")
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<M-x>", true, false, true), "x", false)
+  check(feed.attached == nil and above() == "", "<M-x> removes them")
+  vim.paste({ dropped }, -1)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<C-s>", true, false, true), "x", false)
+  local function feed_text() return table.concat(vim.api.nvim_buf_get_lines(feed.buf, 0, -1, false), "\n") end
+  check(wait(10000, function() return feed_text():find("> 📎 shot.png · my notes.txt", 1, true) ~= nil end), "sent, the message shows what it carried: " .. feed_text():sub(-200))
+  check(feed.attached == nil and above() == "", "and the prompt has none left")
+  local log = dir .. "/log"
+  local function got()
+    for _, line in ipairs(vim.fn.readfile(log)) do
+      if line:find('"type": "image"', 1, true) and line:find("Attached files:", 1, true) and line:find("my notes.txt", 1, true) then return true end
+    end
+  end
+  check(wait(10000, got), "Claude gets the picture as one, and the file's path to read")
+  check(wait(10000, function() return feed.status and feed.status.state ~= "working" end), "that turn ends")
+  feed:focus_prompt()
+end
+
 -- The background session's turn ends: a notice, news in the list, ⚑/● in the statusline.
 C:request({ op = "send", session = keys[2], text = "in the background" })
 check(wait(10000, function()
@@ -453,10 +560,17 @@ if not flood then
     first = table.concat(vim.api.nvim_buf_get_lines(C.feeds[agent].buf, 0, -1, false), "\n")
     return first:find("Space \"Dark mode\"", 1, true) ~= nil
   end), "briefed with its name and goal: " .. first:sub(1, 200))
-  -- The tab moves into the worktree as the feed opens, so the statusline's
-  -- branch is the Space's, not the project's.
-  local tab_dir = vim.fn.getcwd(-1, 0)
-  check(tab_dir:find("project.worktrees/space-dark-mode", 1, true) ~= nil, "the tab moves into the Space's worktree: " .. tab_dir)
+  -- The feed moves into the worktree as it opens, so the statusline's
+  -- branch is the Space's, not the project's: only the feed and its
+  -- prompt with :bcd (Neovim 0.13), the whole tab before.
+  local bcd = vim.fn.exists(":bcd") == 2
+  local tab_dir = bcd and vim.fn.getcwd(-1, -1, C.feeds[agent].buf) or vim.fn.getcwd(-1, 0)
+  check(tab_dir:find("project.worktrees/space-dark-mode", 1, true) ~= nil, "the feed moves into the Space's worktree: " .. tab_dir)
+  if bcd then
+    local prompt_dir = vim.fn.getcwd(-1, -1, C.feeds[agent].prompt)
+    check(prompt_dir == tab_dir, "and its prompt: " .. prompt_dir)
+    check(vim.fn.getcwd(-1, 0) ~= tab_dir, "the tab keeps its own folder: " .. vim.fn.getcwd(-1, 0))
+  end
   local branch = vim.trim(vim.fn.system({ "git", "-C", tab_dir, "branch", "--show-current" }))
   check(branch == "space/dark-mode", "where git's branch is the Space's: " .. branch)
   -- A long prompt wraps on screen, not with line breaks at 'textwidth'.
@@ -520,6 +634,10 @@ if not flood then
   vim.cmd("enew | only")
   pcall(vim.api.nvim_buf_delete, old.buf, { force = true })
   pcall(vim.api.nvim_buf_delete, old.prompt, { force = true })
+  -- As after :restart: the feed comes back before titand has said which
+  -- sessions there are, and so where each works.
+  local known = C.sessions
+  C.sessions = {}
   vim.cmd("source " .. vim.fn.fnameescape(session))
   local function restored()
     local f = C.feeds[keys[1]]
@@ -533,6 +651,15 @@ if not flood then
   local leftover = vim.tbl_filter(function(b) return vim.api.nvim_buf_get_name(b):find("^titan%-restored://") ~= nil end, vim.api.nvim_list_bufs())
   check(#leftover == 0, "and the empty stand-ins are gone: " .. #leftover)
   local f1 = C.feeds[keys[1]]
+  if vim.fn.exists(":bcd") == 2 then
+    -- Once titand's list comes, the feed has its session's folder.
+    C:request({ op = "list" })
+    check(wait(5000, function() return vim.fn.haslocaldir(-1, -1, f1.buf) == 1 and vim.fn.haslocaldir(-1, -1, f1.prompt) == 1 end),
+      "a feed brought back before titand answered gets its session's folder when it does: " .. vim.fn.getcwd(-1, -1, f1.buf))
+  end
+  if #C.sessions == 0 then
+    C.sessions = known
+  end
   check(wait(5000, function()
     return table.concat(vim.api.nvim_buf_get_lines(f1.buf, 0, -1, false), "\n"):find("reply to after the restart", 1, true) ~= nil
   end), "with the conversation in it")
@@ -588,6 +715,11 @@ do
   check(h() == start, "and windows are evened out: " .. h())
   vim.api.nvim_win_close(extra, true)
   check(h() == start, "and the split closes: " .. h())
+  if vim.fn.exists("+winpinned") == 1 then
+    vim.api.nvim_set_current_win(fwin)
+    vim.cmd("only")
+    check(vim.api.nvim_win_is_valid(pwin), ":only in the feed keeps the prompt (pinned)")
+  end
   vim.cmd("tabclose")
 end
 

@@ -87,6 +87,10 @@ pub struct FeedItem {
     /// answer it hands back): the id of the Agent call it ran under. Not
     /// part of the conversation with the person, so not a row of the feed.
     pub parent: Option<String>,
+    /// A tool result: the pictures it handed back (a screenshot, a PNG it
+    /// read), each saved once to a private folder (`save_picture`), so a
+    /// view that can draw pictures shows them from their path.
+    pub pictures: Vec<String>,
 }
 
 impl FeedItem {
@@ -103,6 +107,7 @@ impl FeedItem {
             file: None,
             subagent: None,
             parent: None,
+            pictures: Vec::new(),
         }
     }
 
@@ -222,11 +227,15 @@ pub fn items_from_message(message: &Value, role: &str, message_id: Option<&str>)
                 items.push(tool);
             }
             Some("tool_result") => {
-                items.push(FeedItem::new(ItemKind::ToolResult {
+                let mut result = FeedItem::new(ItemKind::ToolResult {
                     tool_id: block["tool_use_id"].as_str().unwrap_or("").to_string(),
                     text: flatten(&block["content"]),
                     is_error: block["is_error"].as_bool().unwrap_or(false),
-                }));
+                });
+                if let Some(blocks) = block["content"].as_array() {
+                    result.pictures = blocks.iter().filter(|b| b["type"] == "image").filter_map(|b| save_picture(&b["source"])).collect();
+                }
+                items.push(result);
             }
             _ => {}
         }
@@ -250,6 +259,78 @@ fn image_of(block: &Value) -> Option<Attachment> {
         base64: source["data"].as_str().unwrap_or("").to_string(),
         media_type: source["media_type"].as_str().unwrap_or("image/png").to_string(),
     })
+}
+
+/// Where the pictures tools hand back are kept: a folder of this user's
+/// own under the system's temporary folder, which macOS clears of what
+/// isn't used.
+fn pictures_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("titan-pictures-{}", unsafe { libc::getuid() }))
+}
+
+/// A base64 image (a content block's `source`) as a file, saved once: its
+/// name is a hash of the data, so the same picture read again is the same
+/// file. Its path; None when it isn't base64 or can't be saved.
+pub fn save_picture(source: &Value) -> Option<String> {
+    use base64::Engine;
+    use std::hash::{Hash, Hasher};
+    if source["type"] != "base64" {
+        return None;
+    }
+    let data = source["data"].as_str().filter(|d| !d.is_empty())?;
+    let ext = match source["media_type"].as_str().unwrap_or("image/png") {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "png",
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut hasher);
+    let dir = pictures_dir();
+    let path = dir.join(format!("{:016x}.{ext}", hasher.finish()));
+    if !path.exists() {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+        // Only this user reads them: a screenshot can show anything.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+        }
+        #[cfg(not(unix))]
+        let _ = std::fs::create_dir_all(&dir);
+        // Whole or not at all: written aside, then moved into place.
+        let part = dir.join(format!("{:016x}.{}.part", hasher.finish(), std::process::id()));
+        std::fs::write(&part, bytes).ok()?;
+        std::fs::rename(&part, &path).ok()?;
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
+/// The most of a picture sent as one, in bytes: Claude takes up to 5 MB
+/// of base64, which this many bytes make.
+const PICTURE_MAX: usize = 3_750_000;
+
+/// A file given by its path (dropped on a prompt in a terminal): a
+/// picture Claude sees (PNG, JPEG, GIF, WebP, up to `PICTURE_MAX`), else
+/// the path, for Claude to read.
+pub fn attach_path(path: &str) -> Attachment {
+    use base64::Engine;
+    let file = Path::new(path);
+    let media_type = match file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        _ => None,
+    };
+    if let Some(media_type) = media_type
+        && let Ok(bytes) = std::fs::read(file)
+        && bytes.len() <= PICTURE_MAX
+    {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Image".into());
+        return Attachment::Image { name, base64: base64::engine::general_purpose::STANDARD.encode(bytes), media_type: media_type.into() };
+    }
+    Attachment::File(path.to_string())
 }
 
 /// A person's turn from a transcript. Claude Code stores slash commands, `!`
@@ -722,6 +803,62 @@ fn reason_in(result: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_a_tool_hands_back_are_saved_once() {
+        use base64::Engine;
+        let png = b"\x89PNG\r\n\x1a\nnot really a png";
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let message = json!({"content": [{"type": "tool_result", "tool_use_id": "t1", "content": [
+            {"type": "text", "text": "Took a screenshot"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
+        ]}]});
+        let items = items_from_message(&message, "user", None);
+        assert_eq!(items.len(), 1);
+        assert!(matches!(&items[0].kind, ItemKind::ToolResult { text, .. } if text == "Took a screenshot"));
+        let [path] = items[0].pictures.as_slice() else { panic!("one picture: {:?}", items[0].pictures) };
+        assert!(path.ends_with(".png"));
+        assert_eq!(std::fs::read(path).unwrap(), png);
+        // The same picture again is the same file.
+        assert_eq!(items_from_message(&message, "user", None)[0].pictures, vec![path.clone()]);
+        // Not base64, or a result without pictures: none.
+        assert_eq!(save_picture(&json!({"type": "url", "url": "https://example.com/a.png"})), None);
+        let text_only = json!({"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "ok"}]});
+        assert!(items_from_message(&text_only, "user", None)[0].pictures.is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(std::path::Path::new(path).parent().unwrap()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "only this user reads the pictures");
+        }
+    }
+
+    #[test]
+    fn a_path_attaches_as_a_picture_or_a_file() {
+        let dir = std::env::temp_dir().join(format!("titan-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("shot.PNG");
+        std::fs::write(&png, b"\x89PNG fake").unwrap();
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, "hi").unwrap();
+        let png = png.to_string_lossy().into_owned();
+        match attach_path(&png) {
+            Attachment::Image { name, base64, media_type } => {
+                assert_eq!((name.as_str(), media_type.as_str()), ("shot.PNG", "image/png"));
+                use base64::Engine;
+                assert_eq!(base64::engine::general_purpose::STANDARD.decode(base64).unwrap(), b"\x89PNG fake");
+            }
+            other => panic!("a picture: {other:?}"),
+        }
+        let notes = notes.to_string_lossy().into_owned();
+        assert_eq!(attach_path(&notes), Attachment::File(notes.clone()));
+        // A picture too big to send whole goes as its path.
+        let big = dir.join("big.jpg");
+        std::fs::write(&big, vec![0u8; PICTURE_MAX + 1]).unwrap();
+        let big = big.to_string_lossy().into_owned();
+        assert_eq!(attach_path(&big), Attachment::File(big.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn durations() {

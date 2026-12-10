@@ -666,8 +666,8 @@ impl Host {
                 };
                 let s = &mut h.session;
                 match op {
-                    "send" => s.send(c["text"].as_str().unwrap_or_default(), Vec::new()),
-                    "queue" => s.queue(c["text"].as_str().unwrap_or_default(), Vec::new()),
+                    "send" => s.send(c["text"].as_str().unwrap_or_default(), wire::attachments(&c)),
+                    "queue" => s.queue(c["text"].as_str().unwrap_or_default(), wire::attachments(&c)),
                     "interrupt" => s.interrupt(),
                     "trust" => s.trust_and_start(),
                     "seen" => {
