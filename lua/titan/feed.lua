@@ -865,6 +865,8 @@ function F:to_bottom()
     end)
   end
   self:jump_button()
+  -- Under neorex the conversation is in mddog: that pane to its end too.
+  require("titan.view").to_end(self.key)
 end
 
 -- A small button at the foot of each window of this feed that doesn't show

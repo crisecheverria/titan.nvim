@@ -217,7 +217,7 @@ pub struct Settings {
     /// in its menu; on unless `off`.
     pub menu_bar_icon: bool,
     /// `assistant-mode`: how a new Benji's session starts, what it may do
-    /// without asking; ask first unless set. One whose mode was chosen keeps it.
+    /// without asking; auto unless set. One whose mode was chosen keeps it.
     pub assistant_mode: crate::PermissionMode,
     /// `fix-english-key`: the keys that send the text selected in any app
     /// to be corrected and put back (`fix_english.rs`); none: `off`.
@@ -229,6 +229,9 @@ pub struct Settings {
     /// `point-key`: the keys that ask about what's under the pointer (a
     /// message, an event), `None` for off.
     pub point_key: Option<String>,
+    /// `shelf-key`: the keys that open the Shelf, the Benjis' conversations
+    /// to resume, `None` for off.
+    pub shelf_key: Option<String>,
     /// `pick-key`: the keys that let you click something in any app for
     /// the Benji at home to read (its Point button), `None` for off.
     pub pick_key: Option<String>,
@@ -267,6 +270,8 @@ pub const DEFAULT_QUICK_ASK_KEY: &str = "ctrl+alt+a";
 /// Point and ask's keys unless `point-key` says otherwise: ⌃⌥P. Not
 /// ⌃⌥Space, macOS's key for the next input source.
 pub const DEFAULT_POINT_KEY: &str = "ctrl+alt+p";
+/// The Shelf unless `shelf-key` says otherwise: ⌃⌥H, for history.
+pub const DEFAULT_SHELF_KEY: &str = "ctrl+alt+h";
 /// Point for a Benji unless `pick-key` says otherwise: ⌃⌥B.
 pub const DEFAULT_PICK_KEY: &str = "ctrl+alt+b";
 /// Translate's keys unless `translate-key` says otherwise: ⌃⌥T.
@@ -298,12 +303,13 @@ impl Default for Settings {
             assistant_color: None,
             assistant_sound: true,
             menu_bar_icon: true,
-            assistant_mode: crate::PermissionMode::Ask,
+            assistant_mode: crate::PermissionMode::Auto,
             fix_english_key: Some(DEFAULT_FIX_ENGLISH_KEY.into()),
             fix_english_model: crate::fix_english::Model::default(),
             local_model: crate::local_model::Choice::default(),
             quick_ask_key: Some(DEFAULT_QUICK_ASK_KEY.into()),
             point_key: Some(DEFAULT_POINT_KEY.into()),
+            shelf_key: Some(DEFAULT_SHELF_KEY.into()),
             pick_key: Some(DEFAULT_PICK_KEY.into()),
             translate_key: Some(DEFAULT_TRANSLATE_KEY.into()),
             summarize_key: Some(DEFAULT_SUMMARIZE_KEY.into()),
@@ -429,6 +435,11 @@ impl Settings {
                     "off" | "none" => s.point_key = None,
                     "" => bad("point-key is keys like ctrl+alt+p, or off".into()),
                     keys => s.point_key = Some(keys.to_string()),
+                },
+                "shelf-key" => match value.trim() {
+                    "off" | "none" => s.shelf_key = None,
+                    "" => bad("shelf-key is keys like ctrl+alt+h, or off".into()),
+                    keys => s.shelf_key = Some(keys.to_string()),
                 },
                 "pick-key" => match value.trim() {
                     "off" | "none" => s.pick_key = None,
@@ -637,11 +648,12 @@ mod tests {
 
     #[test]
     fn reads_how_a_benji_starts() {
-        assert_eq!(Settings::parse("").assistant_mode, crate::PermissionMode::Ask);
+        assert_eq!(Settings::parse("").assistant_mode, crate::PermissionMode::Auto);
+        assert_eq!(Settings::parse("assistant-mode = ask").assistant_mode, crate::PermissionMode::Ask);
         assert_eq!(Settings::parse("assistant-mode = auto").assistant_mode, crate::PermissionMode::Auto);
         assert_eq!(Settings::parse_over("assistant-mode = yolo", "assistant-mode = edits").assistant_mode, crate::PermissionMode::AcceptEdits);
         let bad = Settings::parse("assistant-mode = careful");
-        assert_eq!(bad.assistant_mode, crate::PermissionMode::Ask);
+        assert_eq!(bad.assistant_mode, crate::PermissionMode::Auto);
         assert_eq!(bad.problems.len(), 1);
     }
 

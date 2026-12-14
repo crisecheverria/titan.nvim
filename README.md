@@ -133,7 +133,7 @@ In the prompt box:
 | `<C-c>` | Interrupts |
 | `<M-a>` / `<M-A>` / `<M-d>` | Allows once, allows always, or denies what waits on you, without leaving the prompt (in the feed too) |
 | `<M-g>` | Goes to what waits on you: its change for an edit, else its line in the feed |
-| `<M-b>` | Jumps to the latest reply (in the feed too). When the feed is scrolled up past its last line, a small ↓ Latest button at its foot does the same when clicked |
+| `<M-b>` | Jumps to the latest reply (in the feed too, and under neorex in the session's mddog pane). When the feed is scrolled up past its last line, a small ↓ Latest button at its foot does the same when clicked |
 | `@` | Completes a file or folder in the session's folder, as `@path`, which Claude reads |
 | `/` (at the start) | Completes the session's slash commands |
 
@@ -205,8 +205,9 @@ Under neorex:
 - neorex has one tab page, so a change Claude asks to make opens before
   and after in two panes instead of a tab, as do `:tab Titan` and
   `:Titan share`.
-- Session lists show each session's folder and state in Rex's palette
-  (Rex 1.0.1 or newer).
+- `:Titan` and `:Titan spaces` list in Rex's palette (Rex 1.0.1 or newer),
+  even when your other lists stay in another picker: each session with its
+  folder and state, each Space with its goal and state.
 - Pictures in the feed aren't drawn; mddog shows them instead.
 - A question Claude asks shows in full at the end of the session's pane,
   each option with its whole description, while Rex's palette asks it

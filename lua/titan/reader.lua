@@ -320,22 +320,35 @@ local function typed_paths(line)
 end
 
 function R.typed_pictures(text)
-  local out, section, under = {}, nil, {}
+  local out, section, under, read = {}, nil, {}, {}
   local function put_under()
+    local seen = {}
     for _, path in ipairs(under) do
-      out[#out + 1] = "![](" .. path:gsub("[ %(%)]", function(c)
-        return ("%%%02X"):format(c:byte())
-      end) .. ")"
-      out[#out + 1] = ""
+      -- Once each; and not one Claude read under the message: the
+      -- picture its Read hands back shows already.
+      if not seen[path] and not read[path] then
+        seen[path] = true
+        out[#out + 1] = "![](" .. path:gsub("[ %(%)]", function(c)
+          return ("%%%02X"):format(c:byte())
+        end) .. ")"
+        out[#out + 1] = ""
+      end
     end
-    under = {}
+    under, read = {}, {}
   end
   for line in (text .. "\n"):gmatch("(.-)\n") do
     if line:match("^## ") then
       put_under()
       section = line:sub(4)
     elseif section == "You" then
-      vim.list_extend(under, typed_paths(line))
+      local tool, arg = line:match("^%- (%u[%w_]*): (.*)$")
+      if tool == "Read" then
+        read[arg] = true
+      elseif not tool and not line:match("^!%[") then
+        -- The person's own words: not a tool's row, nor a picture's link
+        -- the export put there.
+        vim.list_extend(under, typed_paths(line))
+      end
     end
     out[#out + 1] = line
   end

@@ -199,6 +199,13 @@ if not flood then
     local link = "![](" .. shot:gsub(" ", "%%20"):gsub("%(", "%%28"):gsub("%)", "%%29") .. ")"
     check(select(2, out:gsub(vim.pesc(link), "")) == 1 and out:find(link .. "\n\n## Claude", 1, true) ~= nil,
       "a picture's typed path shows under its message, once: " .. out)
+    -- A picture the export already links under the message (a tool's) isn't
+    -- linked again, nor a typed one Claude reads there: its Read shows it.
+    local other = d .. "/tool.png"
+    vim.fn.writefile({ "x" }, other)
+    local twice = Reader.typed_pictures("## You\n\nlook " .. typed .. "\n\n- Read: " .. shot .. "\n\n![](" .. other .. ")\n\n## Claude\n\nok\n")
+    check(select(2, twice:gsub("!%[", "")) == 1 and twice:find("![](" .. other .. ")", 1, true) ~= nil,
+      "a picture shows once when Claude reads the path typed, and a tool's isn't linked again: " .. twice)
   end
   -- titan.nvim's own tools: a pinned file whose checksum matches is
   -- unpacked and linked in bin/, and the reader uses it before the PATH's;
@@ -415,6 +422,27 @@ vim.cmd("stopinsert")
 for _, w in ipairs(vim.fn.win_findbuf(f2.prompt)) do vim.api.nvim_win_close(w, true) end
 for _, w in ipairs(vim.fn.win_findbuf(f2.buf)) do vim.api.nvim_win_close(w, true) end
 vim.g.neorex = nil
+-- Under neorex the sessions and the Spaces are listed in Rex's palette
+-- (neorex.ui.select), whatever vim.ui.select is, with Rex's own row parts.
+do
+  local asked, saved_spaces = {}, C.spaces
+  package.loaded["neorex.ui"] = { select = function(items, opts, done) asked[#asked + 1] = { items = items, opts = opts }; done(nil) end }
+  vim.ui.select = function() asked[#asked + 1] = "vim.ui.select" end
+  vim.g.neorex = true
+  titan.pick()
+  C.spaces = { { id = "sp1", name = "dark-mode", goal = "A dark theme", state = "working" } }
+  titan.spaces()
+  local s, sp = asked[1], asked[2]
+  check(type(s) == "table" and s.opts.rex and s.opts.rex.title(s.items[1]) ~= nil
+    and type(sp) == "table" and sp.opts.rex.title(sp.items[1]) == "dark-mode" and sp.opts.rex.subtitle(sp.items[1]) == "A dark theme"
+    and sp.opts.rex.detail(sp.items[1]) == "working",
+    "under neorex :Titan and :Titan spaces list in Rex's palette: " .. vim.inspect(vim.tbl_map(function(a) return type(a) == "table" and a.opts.prompt or a end, asked)))
+  vim.g.neorex = nil
+  asked = {}
+  titan.pick()
+  check(asked[1] == "vim.ui.select", "elsewhere, in vim.ui.select: " .. vim.inspect(asked))
+  package.loaded["neorex.ui"], C.spaces = nil, saved_spaces
+end
 vim.ui.select = function(items, _, done) done(items[1]) end
 titan.open(keys[2])
 -- Another session opened in the same windows, then closed: the window
@@ -547,7 +575,7 @@ do
   do
     local View, Reader = require("titan.view"), require("titan.reader")
     local saved = { run = View.run, rex = View.rex, cmd = Reader.cmd, block = vim.env.REX_BLOCK, every = View.every }
-    local calls, made = {}, {}
+    local calls, made, asked = {}, {}, {}
     View.rex = function() return "rex" end
     View.every = 50
     Reader.cmd = "nvim"
@@ -557,9 +585,19 @@ do
       local cmd = table.concat(argv, " ", 2)
       if cmd:find("^block ls") then
         local list = { { block_id = "block:me", window_id = "w1", label = "me" } }
+        local seen = {}
         for _, w in ipairs(vim.api.nvim_list_wins()) do
           local tail = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)):match("^titan://[^/]+/(.*)$")
-          if tail then list[#list + 1] = { block_id = "block:" .. tail, window_id = "w1", label = tail } end
+          -- A second window on the same buffer (:vsplit) is a pane of its
+          -- own, which neorex makes a moment after the window: listed from
+          -- the second time it's asked for.
+          if tail and not seen[tail] then
+            seen[tail] = true
+            list[#list + 1] = { block_id = "block:" .. tail, window_id = "w1", label = tail }
+          else
+            asked[w] = (asked[w] or 0) + 1
+            if asked[w] > 1 then list[#list + 1] = { block_id = "block:win" .. w, window_id = "w1", label = tail or "win" } end
+          end
         end
         for b in pairs(made) do list[#list + 1] = { block_id = b, window_id = "w1", label = "mdd" } end
         return vim.json.encode({ blocks = list })
@@ -582,6 +620,39 @@ do
     for _, c in ipairs(calls) do if c[2] == "split" then split = table.concat(c, " ") end end
     check(split and split:find("-b block:S2", 1, true) and split:find("--split above", 1, true) and split:find(View.file(keys[2]), 1, true),
       "the mddog pane opens above the feed's, on the session's file: " .. tostring(split))
+    -- The prompt's old pane closes and Rex hands focus to mddog: focus goes
+    -- back to the prompt, now in the feed's pane, so keys reach Neovim.
+    check(wait(1000, function()
+      for _, c in ipairs(calls) do if c[2] == "focus" and c[3] == "block:S2" then return true end end
+    end), "the prompt's pane is focused after, not mddog's")
+    -- <M-b> in the prompt shows mddog's end too.
+    do
+      local mdd = View.panes[keys[2]]
+      vim.api.nvim_set_current_win(vim.fn.win_findbuf(g.prompt)[1])
+      local before = #calls
+      vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<M-b>", true, false, true), "x", false)
+      local sent = false
+      for i = before + 1, #calls do
+        local c = calls[i]
+        if c[2] == "send" and c[4] == mdd and c[5] == "G" then sent = true end
+      end
+      check(sent, "<M-b> in the prompt sends mddog to its end")
+    end
+    -- A window split from the prompt goes beside the mddog pane, not into
+    -- the prompt's small one.
+    do
+      local mdd, pwin = View.panes[keys[2]], vim.fn.win_findbuf(g.prompt)[1]
+      vim.api.nvim_set_current_win(pwin)
+      vim.o.splitright = true
+      vim.cmd("vsplit")
+      local new = vim.api.nvim_get_current_win()
+      local want = { "rex", "move", "block:win" .. new, "right", mdd }
+      check(wait(2000, function()
+        for _, c in ipairs(calls) do if vim.deep_equal(c, want) then return true end end
+      end), "a window split from the prompt moves beside the session's mddog pane: " .. vim.inspect(want))
+      vim.api.nvim_win_close(new, true)
+      vim.api.nvim_set_current_win(pwin)
+    end
     local function file() return table.concat(vim.fn.readfile(View.file(keys[2])), "\n") end
     check(wait(3000, function() return View.base[keys[2]] ~= nil and file() == table.concat(vim.split(View.base[keys[2]], "\n"), "\n"):gsub("\n$", "") end),
       "its file is the whole conversation: " .. file():sub(1, 60))
@@ -605,6 +676,41 @@ do
       check(answered and file():find("## Claude asks", 1, true) == nil and file() == View.with_live(whole, "being written"),
         "and goes once answered or left: " .. file():sub(-80))
       vim.ui.select = saved_select
+    end
+    -- A split made from a picker's float over the prompt (snacks opens a
+    -- file so) is from the prompt: beside mddog too.
+    do
+      local mdd, pwin = View.panes[keys[2]], vim.fn.win_findbuf(g.prompt)[1]
+      vim.api.nvim_set_current_win(pwin)
+      local float = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, { relative = "editor", row = 1, col = 1, width = 10, height = 2 })
+      local new = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, { split = "right", win = pwin })
+      local want = { "rex", "move", "block:win" .. new, "right", mdd }
+      check(wait(2000, function()
+        for _, c in ipairs(calls) do if vim.deep_equal(c, want) then return true end end
+      end), "a split made from a picker over the prompt moves beside mddog too: " .. vim.inspect(want))
+      vim.api.nvim_win_close(new, true)
+      vim.api.nvim_win_close(float, true)
+      vim.api.nvim_set_current_win(pwin)
+    end
+    -- A file opened in the prompt's window (:e, a picker) leaves the prompt
+    -- there and opens in a window of its own, beside mddog.
+    do
+      local mdd, pwin = View.panes[keys[2]], vim.fn.win_findbuf(g.prompt)[1]
+      vim.api.nvim_set_current_win(pwin)
+      local path = project .. "/config/settings.yaml"
+      vim.cmd("edit " .. vim.fn.fnameescape(path))
+      local fwin
+      check(wait(2000, function()
+        fwin = vim.fn.win_findbuf(vim.fn.bufnr(path))[1]
+        return vim.api.nvim_win_get_buf(pwin) == g.prompt and fwin ~= nil and fwin ~= pwin
+      end), "a file opened in the prompt's window opens beside it, the prompt kept")
+      check(vim.wo[fwin].winbar == "" and vim.wo[fwin].winfixheight == false, "without the prompt's bar or height: " .. vim.wo[fwin].winbar)
+      local want = { "rex", "move", "block:win" .. fwin, "right", mdd }
+      check(wait(2000, function()
+        for _, c in ipairs(calls) do if vim.deep_equal(c, want) then return true end end
+      end), "and moves beside mddog: " .. vim.inspect(want))
+      vim.api.nvim_win_close(fwin, true)
+      vim.api.nvim_set_current_win(pwin)
     end
     vim.cmd("stopinsert")
     titan.open(keys[1])

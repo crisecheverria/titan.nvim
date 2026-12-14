@@ -33,6 +33,9 @@ V.every = 250
 -- The mddog pane's share of the feed's place, in percent; the prompt has
 -- the rest. Rex keeps it when its Autobalance Splits is off.
 V.ratio = 85
+-- Milliseconds given neorex to close the prompt's old pane before the
+-- prompt's pane is focused.
+V.settle = 200
 
 -- Whether a session's pane shows mddog here: under neorex, with its
 -- settings on, mddog and Rex there.
@@ -88,6 +91,15 @@ local function write(key, text, to_end)
   end
 end
 
+-- Session `key`'s mddog pane shows the end of its conversation (G), when
+-- it has one.
+function V.to_end(key)
+  local block = V.panes[key]
+  if block then
+    V.run({ V.rex(), "send", "-b", block, "G" })
+  end
+end
+
 -- The conversation `base` with the reply being written, `text`, after it.
 function V.with_live(base, text)
   base = base:gsub("%s+$", "")
@@ -98,8 +110,9 @@ end
 local timers = {}
 
 -- The whole conversation fetched again and written; a reply still waiting
--- to be written is dropped, the whole one has it.
-function V.refresh(key)
+-- to be written is dropped, the whole one has it. `to_end`: mddog shows its
+-- end after, wherever it was.
+function V.refresh(key, to_end)
   if not V.panes[key] or not V.fetch then
     return
   end
@@ -110,7 +123,7 @@ function V.refresh(key)
     if type(text) == "string" then
       V.base[key] = text
       local t = timers[key]
-      write(key, (t and t.text) and V.with_live(text, t.text) or text)
+      write(key, (t and t.text) and V.with_live(text, t.text) or text, to_end)
     end
   end)
 end
@@ -196,9 +209,11 @@ end
 -- place. The prompt moves into the feed's window, the rest of the split
 -- the mddog pane was made from, and its own window closes. Not when the
 -- prompt is in neorex's first pane: that window never closes, neorex
--- stops when it does; the feed's closes then.
+-- stops when it does; the feed's closes then. Returns the Rex block the
+-- prompt is in after, when it's known.
 local function hide_feed(feed, anchor)
   local swap = root_label() ~= "prompt" or (anchor ~= nil and anchor == vim.env.REX_BLOCK)
+  local prompt_block = not swap and vim.env.REX_BLOCK or nil
   local was = vim.api.nvim_get_current_win()
   for _, w in ipairs(vim.fn.win_findbuf(feed.buf)) do
     if swap then
@@ -217,11 +232,30 @@ local function hide_feed(feed, anchor)
         vim.api.nvim_set_current_win(w)
         vim.cmd("startinsert!")
       end
+      prompt_block = anchor
       swap = false
     elseif #vim.api.nvim_list_wins() > 1 then
       pcall(vim.api.nvim_win_close, w, false)
     end
   end
+  return prompt_block
+end
+
+-- Rex focus on the prompt's pane. When the prompt's old window closes,
+-- Rex gives focus to the pane beside it, the mddog pane, and keys would go
+-- to mddog; Neovim's current window doesn't change, so neorex doesn't move
+-- it back. Only when the prompt is Neovim's current window, after neorex
+-- has closed the old pane.
+local function focus_prompt(feed, block)
+  if not block then
+    return
+  end
+  vim.defer_fn(function()
+    local pw = vim.fn.win_findbuf(feed.prompt)[1]
+    if pw and pw == vim.api.nvim_get_current_win() then
+      V.run({ V.rex(), "focus", block })
+    end
+  end, V.settle)
 end
 
 -- Closes the mddog panes of sessions whose prompt isn't shown any more.
@@ -247,7 +281,7 @@ function V.attach(feed)
   if V.panes[key] and alive(V.panes[key]) then
     return vim.schedule(function()
       if #vim.fn.win_findbuf(feed.buf) > 0 then
-        hide_feed(feed, feed_block(feed))
+        focus_prompt(feed, hide_feed(feed, feed_block(feed)))
       end
     end)
   end
@@ -285,10 +319,85 @@ function V.attach(feed)
       return vim.notify("Titan: couldn't open the session in mddog", vim.log.levels.WARN)
     end
     V.panes[key] = block
-    hide_feed(feed, anchor)
-    V.refresh(key)
+    focus_prompt(feed, hide_feed(feed, anchor))
+    -- A session opens on its latest reply.
+    V.refresh(key, true)
   end
   vim.schedule(place)
+end
+
+-- The layout node directly holding `win`: 'row' or 'col', or nil.
+local function parent_of(win)
+  local function find(node)
+    if node[1] == "leaf" then
+      return
+    end
+    for _, c in ipairs(node[2]) do
+      if c[1] == "leaf" and c[2] == win then
+        return node[1]
+      end
+      local p = find(c)
+      if p then
+        return p
+      end
+    end
+  end
+  return find(vim.fn.winlayout(vim.api.nvim_tabpage_get_number(vim.api.nvim_win_get_tabpage(win))))
+end
+
+-- A window split from a session's prompt (:vsplit, <C-w>v, :split) would
+-- cut the prompt's small pane in two: its Rex pane is moved beside the
+-- session's mddog pane instead, the height of it, as Neovim's splitright
+-- and splitbelow say. Not the feed's own window.
+function V.split_from(from, win)
+  local key = vim.b[vim.api.nvim_win_get_buf(from)].titan_prompt
+  local mdd = key and V.panes[key]
+  if not mdd or vim.api.nvim_win_get_config(win).relative ~= "" then
+    return
+  end
+  local dir
+  if parent_of(win) == "col" then
+    dir = vim.o.splitbelow and "below" or "above"
+  else
+    dir = vim.o.splitright and "right" or "left"
+  end
+  local before = {}
+  for _, b in ipairs(blocks() or {}) do
+    before[b.block_id] = true
+  end
+  -- neorex makes the window's pane a moment after: looked for a few times.
+  local tries = 0
+  local function move()
+    tries = tries + 1
+    if not vim.api.nvim_win_is_valid(win) or V.panes[key] ~= mdd then
+      return
+    end
+    -- The feed's own window, made from the prompt when it comes back.
+    -- (:vsplit's window shows the prompt too, until a file is opened.)
+    if vim.b[vim.api.nvim_win_get_buf(win)].titan_feed then
+      return
+    end
+    for _, b in ipairs(blocks() or {}) do
+      if not before[b.block_id] and b.block_id ~= mdd then
+        -- Narrower, mddog wraps its lines again and its end moves down:
+        -- kept in view when it showed it.
+        local follow = at_end(mdd)
+        V.run({ V.rex(), "move", b.block_id, dir, mdd })
+        if follow then
+          vim.defer_fn(function()
+            if V.panes[key] == mdd then
+              V.to_end(key)
+            end
+          end, 300)
+        end
+        return
+      end
+    end
+    if tries < 20 then
+      vim.defer_fn(move, 50)
+    end
+  end
+  vim.defer_fn(move, 50)
 end
 
 -- Every mddog pane closes when Neovim quits.
@@ -303,6 +412,95 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
   group = vim.api.nvim_create_augroup("titan_view", { clear = true }),
   callback = function()
     pcall(V.close_all)
+  end,
+})
+
+local function is_float(win)
+  return vim.api.nvim_win_get_config(win).relative ~= ""
+end
+
+-- The last window entered that isn't a float: where a picker (a float
+-- over it) was opened from.
+local last_tiled
+
+vim.api.nvim_create_autocmd("WinEnter", {
+  group = "titan_view",
+  callback = function()
+    local win = vim.api.nvim_get_current_win()
+    if not is_float(win) then
+      last_tiled = win
+    end
+  end,
+})
+
+vim.api.nvim_create_autocmd("WinNew", {
+  group = "titan_view",
+  callback = function()
+    if not vim.g.neorex or next(V.panes) == nil then
+      return
+    end
+    local win = vim.api.nvim_get_current_win()
+    local from = vim.fn.win_getid(vim.fn.winnr("#"))
+    -- Made from a picker's float (snacks opens a file in a split of its
+    -- own): from the window under it.
+    if from == 0 or not vim.api.nvim_win_is_valid(from) or is_float(from) then
+      from = last_tiled
+    end
+    if from and from ~= win and vim.api.nvim_win_is_valid(from) then
+      pcall(V.split_from, from, win)
+    end
+  end,
+})
+
+-- The session whose prompt was in window `win` and isn't shown any more:
+-- the buffer that took its place pushed it out.
+local function pushed_out(win)
+  if not vim.w[win].titan_prompt_set then
+    return
+  end
+  for key, feed in pairs(require("titan")._state().feeds) do
+    if V.panes[key] and vim.api.nvim_buf_is_valid(feed.prompt) and #vim.fn.win_findbuf(feed.prompt) == 0 then
+      return feed
+    end
+  end
+end
+
+-- A file opened in a session's prompt window (a picker, :e, gf) doesn't
+-- take the prompt's place: the prompt comes back, and the file opens in a
+-- window of its own, which goes beside the mddog pane (V.split_from).
+vim.api.nvim_create_autocmd("BufWinEnter", {
+  group = "titan_view",
+  callback = function(ev)
+    if not vim.g.neorex or next(V.panes) == nil then
+      return
+    end
+    local b = vim.b[ev.buf]
+    if b.titan_prompt or b.titan_feed then
+      return
+    end
+    local win = vim.api.nvim_get_current_win()
+    if vim.api.nvim_win_get_buf(win) ~= ev.buf or not pushed_out(win) then
+      return
+    end
+    -- After the picker or command is done, with the cursor where it went.
+    vim.schedule(function()
+      local feed = vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == ev.buf and pushed_out(win)
+      if not feed then
+        return
+      end
+      local cursor = vim.api.nvim_win_get_cursor(win)
+      vim.api.nvim_win_set_buf(win, feed.prompt)
+      vim.api.nvim_set_current_win(win)
+      vim.cmd("vsplit")
+      local file = vim.api.nvim_get_current_win()
+      -- A split takes its window's settings: the prompt's bar, no numbers
+      -- and its fixed height aren't the file's.
+      for _, o in ipairs({ "winbar", "number", "relativenumber", "signcolumn", "winfixheight", "winhighlight" }) do
+        vim.wo[file][o] = vim.api.nvim_get_option_value(o, { scope = "global" })
+      end
+      vim.api.nvim_win_set_buf(file, ev.buf)
+      pcall(vim.api.nvim_win_set_cursor, file, cursor)
+    end)
   end,
 })
 

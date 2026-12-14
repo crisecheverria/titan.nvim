@@ -630,6 +630,20 @@ local function ranked()
   return list
 end
 
+-- A list of titan.nvim's (sessions, Spaces): under neorex in Rex's palette,
+-- with `opts.rex`'s title, subtitle and detail, whatever vim.ui.select is
+-- set to; else vim.ui.select, your usual picker.
+local function choose(items, opts, done)
+  local ok, ui = false, nil
+  if M.neorex() then
+    ok, ui = pcall(require, "neorex.ui")
+  end
+  if ok and type(ui) == "table" and ui.select then
+    return ui.select(items, opts, done)
+  end
+  vim.ui.select(items, opts, done)
+end
+
 local function label(s)
   local mark = s.needs_you and "⚑" or s.unseen and "●" or s.state == "working" and "…" or " "
   local where = s.cwd and vim.fn.fnamemodify(s.cwd, ":~") or ""
@@ -664,7 +678,7 @@ function M.pick(done, how)
       end,
     }
   end
-  vim.ui.select(list, opts, function(s)
+  choose(list, opts, function(s)
     if s then
       M.open(s.key, nil, how)
     end
@@ -869,6 +883,27 @@ local function space_label(sp)
   return ("%s %s  ·  %s  ·  %s"):format(mark, sp.name, state, sp.goal or "")
 end
 
+-- The Spaces list's options: in Rex's palette (neorex), the name on top,
+-- the goal under it, the state at the far end.
+local function space_opts(prompt)
+  return list_opts({
+    prompt = prompt,
+    format_item = space_label,
+    rex = {
+      title = function(sp)
+        local mark = sp.needs_you and "⚑ " or sp.gone and "✗ " or ""
+        return mark .. sp.name
+      end,
+      subtitle = function(sp)
+        return (sp.goal or "") ~= "" and sp.goal or nil
+      end,
+      detail = function(sp)
+        return sp.gone and "worktree gone" or sp.needs_you and "needs you" or sp.state or "not running"
+      end,
+    },
+  })
+end
+
 function M.open_space(id)
   C:request({ op = "open_space", space = id }, function(m)
     if m.type == "created" then
@@ -961,7 +996,7 @@ function M.spaces(then_board)
   if #C.spaces == 0 then
     return vim.notify("Titan: no Spaces yet. :Titan space makes one.")
   end
-  vim.ui.select(C.spaces, list_opts({ prompt = "Titan Spaces", format_item = space_label }), function(sp)
+  choose(C.spaces, space_opts("Titan Spaces"), function(sp)
     if not sp then
       return
     end
@@ -1006,7 +1041,7 @@ function M.delete_space(id)
   if #C.spaces == 0 then
     return vim.notify("Titan: no Spaces yet.")
   end
-  vim.ui.select(C.spaces, list_opts({ prompt = "Titan · Delete which Space?", format_item = space_label }), function(sp)
+  choose(C.spaces, space_opts("Titan · Delete which Space?"), function(sp)
     if sp then
       delete(sp)
     end

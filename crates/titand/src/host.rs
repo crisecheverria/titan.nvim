@@ -368,7 +368,6 @@ impl Host {
     }
 
     pub fn join(&mut self, id: u64, out: Sender<String>) {
-        let mut hello = line(&json!({ "type": "hello", "t": now_ms(), "version": 1 })) + &line(&self.list()) + &line(&self.spaces_list());
         let mut hello = line(&json!({ "type": "hello", "t": now_ms(), "version": 1 })) + &line(&self.list());
         for ask in self.open_asks() {
             hello.push_str(&line(&ask));

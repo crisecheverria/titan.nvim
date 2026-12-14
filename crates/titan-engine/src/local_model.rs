@@ -91,6 +91,14 @@ pub fn this_mac() -> Mac {
     Mac { memory: memory(), free_disk: free_disk(&models_dir()) }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn memory() -> u64 {
+    // SAFETY: sysconf only reads the system's values.
+    let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    if pages > 0 && size > 0 { pages as u64 * size as u64 } else { 0 }
+}
+
+#[cfg(target_os = "macos")]
 fn memory() -> u64 {
     let mut bytes: u64 = 0;
     let mut size = std::mem::size_of::<u64>();
