@@ -3,7 +3,7 @@
 vim.opt.rtp:prepend(arg[1])
 local project, flood = arg[2], arg[3] == "flood"
 local titan = require("titan")
-titan.setup({ cmd = false, notify = true })
+titan.setup({ cmd = false, notify = true, tools = false })
 local C = titan._state()
 local notices = {}
 vim.notify = function(msg) notices[#notices + 1] = msg end
@@ -112,6 +112,182 @@ if not flood then
   feed:focus_prompt()
 end
 
+-- Markdown: only replies, messages and an open tool result are read as
+-- Markdown, each block on its own; the feed's own rows are Titan's.
+if not flood then
+  check(vim.bo[feed.buf].filetype == "titan", "the feed's filetype is titan: " .. vim.bo[feed.buf].filetype)
+  local start = vim.api.nvim_buf_line_count(feed.buf) - 1
+  feed:append({
+    { id = "md-a", kind = "assistant", text = "## A heading\n\n- one\n- two" },
+    { id = "md-t", kind = "tool", name = "Bash", description = "list files" },
+    { id = "md-r", kind = "tool_result", text = "x\n\ny" },
+    { id = "md-k", kind = "thinking", text = "first\n\nafter a blank" },
+  })
+  feed:mark_markdown()
+  local parser = vim.treesitter.get_parser(feed.buf, "markdown")
+  parser:parse(true)
+  -- The Markdown node types that cover each row.
+  local function types_at(row)
+    local found = {}
+    for _, tree in pairs(parser:trees()) do
+      local node = tree:root():named_descendant_for_range(row, 0, row, 0)
+      while node do
+        local sr, _, er = node:range()
+        if sr <= row and row <= er and node:type() ~= "document" and node:type() ~= "section" then
+          found[#found + 1] = node:type()
+        end
+        node = node:parent()
+      end
+    end
+    return found
+  end
+  local rows = vim.api.nvim_buf_get_lines(feed.buf, start, -1, false)
+  local function row_of(prefix)
+    for i, l in ipairs(rows) do
+      if vim.startswith(l, prefix) then return start + i - 1 end
+    end
+  end
+  check(vim.tbl_contains(types_at(row_of("## A heading")), "atx_heading"), "a reply's heading is Markdown")
+  check(vim.tbl_contains(types_at(row_of("- two")), "list_item"), "and its list")
+  local tool = row_of("  ● Bash")
+  check(#types_at(tool) == 0, "the tool's row after the list isn't Markdown: " .. vim.inspect(types_at(tool)))
+  check(#types_at(row_of("  ✻ Thinking")) == 0, "nor thinking")
+  local marks = vim.api.nvim_buf_get_extmarks(feed.buf, vim.api.nvim_get_namespaces().titan_paint, { tool, 0 }, { tool, -1 }, { details = true })
+  local groups = vim.tbl_map(function(m) return m[4].hl_group end, marks)
+  check(vim.tbl_contains(groups, "TitanTool") and vim.tbl_contains(groups, "TitanMuted"), "the tool's row is Titan's colours: " .. vim.inspect(groups))
+  -- Opened, a tool result's text is Markdown: a code block, its blank line
+  -- and all, never an indented one.
+  local b = feed.blocks["md-r"]
+  b.open = true
+  feed:redraw("md-r")
+  feed:mark_markdown()
+  parser:parse(true)
+  local fence = feed:row_of("md-r") + 1
+  check(vim.tbl_contains(types_at(fence + 3), "fenced_code_block"), "an open tool result is a code block: " .. vim.inspect(types_at(fence + 3)))
+  check(#types_at(feed:row_of("md-r")) == 0, "its ⎿ row isn't")
+
+  -- The reader: a reply written to the session's file; outside tmux, Rex,
+  -- kitty, WezTerm, Ghostty and iTerm2 it says where it opens.
+  local Reader = require("titan.reader")
+  local env = { TMUX = vim.env.TMUX, REX_BLOCK = vim.env.REX_BLOCK, KITTY_WINDOW_ID = vim.env.KITTY_WINDOW_ID, WEZTERM_PANE = vim.env.WEZTERM_PANE, ITERM_SESSION_ID = vim.env.ITERM_SESSION_ID, TERM_PROGRAM = vim.env.TERM_PROGRAM }
+  for k in pairs(env) do vim.env[k] = nil end
+  local cmd_was = Reader.cmd
+  Reader.cmd = "nvim" -- any command there is
+  local n = #notices
+  local fwin = vim.fn.win_findbuf(feed.buf)[1]
+  vim.api.nvim_set_current_win(fwin)
+  vim.api.nvim_win_set_cursor(fwin, { feed:row_of("md-a") + 2, 0 })
+  vim.api.nvim_feedkeys("R", "x", false)
+  local written = table.concat(vim.fn.readfile(Reader.file()), "\n")
+  check(written == "## A heading\n\n- one\n- two", "R writes the reply under the cursor for the reader: " .. written)
+  check((notices[n + 1] or ""):find("tmux, Rex, kitty, WezTerm, Ghostty or iTerm2", 1, true) ~= nil, "and says where the reader opens: " .. tostring(notices[n + 1]))
+  -- Pictures by absolute path become file:// links mddog shows.
+  local home = vim.uv.os_homedir()
+  local inside = Reader.local_images("![a](" .. arg[1] .. "/README.md) ![b](rel.png)")
+  if vim.startswith(arg[1], home) then
+    check(inside:find("](file://", 1, true) ~= nil and inside:find("![b](rel.png)", 1, true) ~= nil, "a picture's absolute path is a file:// link for the reader: " .. inside)
+  end
+  -- A picture's path typed in a message (spaces as "\ "), when the file is
+  -- there, shows under that message; Claude's own text is left alone.
+  do
+    local d = vim.fn.tempname()
+    vim.fn.mkdir(d, "p")
+    local shot = d .. "/Clean Shot (1).png"
+    vim.fn.writefile({ "x" }, shot)
+    local typed = shot:gsub(" ", "\\ ")
+    local out = Reader.typed_pictures("## You\n\nfix " .. typed .. " and /no/such.png\n\n## Claude\n\nok " .. typed .. "\n")
+    local link = "![](" .. shot:gsub(" ", "%%20"):gsub("%(", "%%28"):gsub("%)", "%%29") .. ")"
+    check(select(2, out:gsub(vim.pesc(link), "")) == 1 and out:find(link .. "\n\n## Claude", 1, true) ~= nil,
+      "a picture's typed path shows under its message, once: " .. out)
+  end
+  -- titan.nvim's own tools: a pinned file whose checksum matches is
+  -- unpacked and linked in bin/, and the reader uses it before the PATH's;
+  -- one that doesn't match isn't installed.
+  do
+    local Tools = require("titan.tools")
+    local saved_pins, saved_cmd = Tools.pins, Reader.cmd
+    local d = vim.fn.tempname()
+    vim.fn.mkdir(d .. "/pkg", "p")
+    vim.fn.writefile({ "#!/bin/sh", "echo fake mdd" }, d .. "/pkg/mdd")
+    vim.fn.setfperm(d .. "/pkg/mdd", "rwxr-xr-x")
+    vim.system({ "tar", "-czf", d .. "/mdd.tar.gz", "-C", d .. "/pkg", "mdd" }):wait()
+    local sum = vim.system({ "shasum", "-a", "256", d .. "/mdd.tar.gz" }, { text = true }):wait().stdout:match("^%x+")
+    local sys, arch = Tools.platform()
+    local function pin(tag, sha)
+      local asset = ("mdd-%s-%s.tar.gz"):format(sys, arch)
+      return { mdd = { repo = "x/mddog", tag = tag, asset = function() return asset end,
+        exe = function() return "mdd" end, url = function() return "file://" .. d .. "/mdd.tar.gz" end,
+        sha256 = { [asset] = sha } } }
+    end
+    Tools.pins = pin("titan-v0-bad", ("0"):rep(64))
+    local errors
+    Tools.install(function(e) errors = e end)
+    check(wait(5000, function() return errors ~= nil end) and #errors == 1 and errors[1]:find("isn't the file", 1, true) ~= nil
+      and not Tools.current("mdd") and Tools.path("mdd") == nil,
+      "a tool whose checksum doesn't match isn't installed: " .. vim.inspect(errors))
+    Tools.pins = pin("titan-v0-good", sum)
+    errors = nil
+    Tools.install(function(e) errors = e end)
+    check(wait(5000, function() return errors ~= nil end) and #errors == 0 and Tools.current("mdd")
+      and Tools.path("mdd") == vim.fn.stdpath("data") .. "/titan/tools/bin/mdd",
+      "a pinned tool is unpacked and linked in bin/: " .. vim.inspect(errors))
+    Reader.cmd = "mdd"
+    check(Reader.exe() == Tools.path("mdd") and vim.system({ Reader.exe() }, { text = true }):wait().stdout == "fake mdd\n",
+      "the reader uses titan.nvim's own mdd: " .. tostring(Reader.exe()))
+    vim.fn.delete(vim.fn.stdpath("data") .. "/titan/tools", "rf")
+    Tools.pins, Reader.cmd = saved_pins, saved_cmd
+  end
+  -- Opened, it follows: a new reply of the session in view shows in it.
+  local function reader_text() return table.concat(vim.fn.readfile(Reader.file()), "\n") end
+  feed.queue[#feed.queue + 1] = { type = "append", items = { { id = "md-b", kind = "assistant", text = "a newer reply" } } }
+  feed:flush()
+  check(reader_text() == "a newer reply", "a new reply shows in the reader: " .. reader_text())
+  -- R on an older reply shows it, and it stays until the next reply.
+  vim.api.nvim_set_current_win(fwin)
+  vim.api.nvim_win_set_cursor(fwin, { feed:row_of("md-a") + 2, 0 })
+  vim.api.nvim_feedkeys("R", "x", false)
+  feed.queue[#feed.queue + 1] = { type = "status", status = feed.status }
+  feed:flush()
+  check(reader_text() == "## A heading\n\n- one\n- two", "an older reply read with R stays: " .. reader_text())
+  -- Another session in view: its latest reply.
+  titan.open(keys[2])
+  local other = C.feeds[keys[2]]
+  other.queue[#other.queue + 1] = { type = "append", items = { { id = "md-c", kind = "assistant", text = "the other session's reply" } } }
+  other:flush()
+  check(reader_text() == "the other session's reply", "the reader follows the session in view: " .. reader_text())
+  feed.queue[#feed.queue + 1] = { type = "append", items = { { id = "md-d", kind = "assistant", text = "out of view" } } }
+  feed:flush()
+  check(reader_text() == "the other session's reply", "not a session out of view: " .. reader_text())
+  titan.open(keys[1])
+  check(reader_text() == "out of view", "and shows the session switched to: " .. reader_text())
+  -- reader_whole (on by default under neorex): R on a reply shows the whole
+  -- conversation, and each new reply or /clear writes it whole again.
+  titan.config.reader_whole = true
+  vim.api.nvim_set_current_win(fwin)
+  vim.api.nvim_win_set_cursor(fwin, { feed:row_of("md-a") + 2, 0 })
+  vim.api.nvim_feedkeys("R", "x", false)
+  check(wait(3000, function() return reader_text():find("^# ") ~= nil end), "with reader_whole, R shows the whole conversation, not the reply: " .. reader_text():sub(1, 80))
+  local fetched = 0
+  Reader.fetch = function(key, done) fetched = fetched + 1; done("whole " .. fetched .. " of " .. key) end
+  feed.queue[#feed.queue + 1] = { type = "append", items = { { id = "md-e", kind = "assistant", text = "one more" } } }
+  feed:flush()
+  check(reader_text() == "whole 1 of " .. keys[1], "a new reply writes the whole conversation again: " .. reader_text())
+  feed.queue[#feed.queue + 1] = { type = "reset", items = {} }
+  feed:flush()
+  check(reader_text() == "whole 2 of " .. keys[1], "and a /clear starts it over: " .. reader_text())
+  titan.config.reader_whole = nil
+  check(not (function() titan.read(); return Reader.whole end)(), "reader_whole unset is one reply at a time outside neorex")
+  Reader.whole = false
+  Reader.cmd = "titan-no-such-reader"
+  titan.read()
+  wait(3000, function() return (notices[#notices] or ""):find("mddog", 1, true) ~= nil end)
+  check((notices[#notices] or ""):find("mddog", 1, true) ~= nil, "without mddog, it says where to get it: " .. tostring(notices[#notices]))
+  Reader.cmd = cmd_was
+  Reader.following = false
+  for k, v in pairs(env) do vim.env[k] = v end
+  feed:focus_prompt()
+end
+
 -- Files dropped on the prompt: a terminal pastes their paths (escaped or
 -- quoted); they're attached, shown above it, and go with the message.
 if not flood then
@@ -133,10 +309,12 @@ if not flood then
     return ""
   end
   check(above():find("📎 shot.png · my notes.txt", 1, true) ~= nil, "they show above the prompt: " .. above())
+  local pbar = vim.wo[vim.fn.win_findbuf(feed.prompt)[1]].winbar
+  check(pbar:find("📎 shot.png · my notes.txt (<M-x> removes)", 1, true) ~= nil, "and in the prompt's bar: " .. pbar)
   vim.paste({ "look at these" }, -1)
   check(table.concat(vim.api.nvim_buf_get_lines(feed.prompt, 0, -1, false)):find("look at these", 1, true) ~= nil, "an ordinary paste is still text")
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<M-x>", true, false, true), "x", false)
-  check(feed.attached == nil and above() == "", "<M-x> removes them")
+  check(feed.attached == nil and above() == "" and not vim.wo[vim.fn.win_findbuf(feed.prompt)[1]].winbar:find("📎", 1, true), "<M-x> removes them, from the bar too")
   vim.paste({ dropped }, -1)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<C-s>", true, false, true), "x", false)
   local function feed_text() return table.concat(vim.api.nvim_buf_get_lines(feed.buf, 0, -1, false), "\n") end
@@ -209,6 +387,35 @@ check(#vim.api.nvim_list_tabpages() == 2 and #vim.api.nvim_tabpage_list_wins(0) 
 vim.cmd("Titan close")
 check(#vim.fn.win_findbuf(C.feeds[keys[1]] and C.feeds[keys[1]].buf or -1) + #vim.fn.win_findbuf(C.feeds[keys[2]] and C.feeds[keys[2]].buf or -1) <= 1, ":Titan close closes the feed in view")
 vim.cmd("silent! tabonly")
+-- Closing the list without picking takes the place made for it away again:
+-- the tab, or under neorex the pane.
+vim.ui.select = function(_, _, done) done(nil) end
+local nwins = #vim.api.nvim_tabpage_list_wins(0)
+vim.cmd("tab Titan")
+check(wait(1000, function() return #vim.api.nvim_list_tabpages() == 1 end), ":tab Titan closed without picking leaves no empty tab")
+vim.g.neorex = true
+vim.cmd("tab Titan")
+check(wait(1000, function() return #vim.api.nvim_tabpage_list_wins(0) == nwins end) and #vim.api.nvim_list_tabpages() == 1,
+  "under neorex, no empty pane: " .. #vim.api.nvim_tabpage_list_wins(0) .. " windows of " .. nwins)
+-- Picking another session there opens it in the new pane, with a prompt of
+-- its own, and the session in view stays.
+titan.open(keys[1])
+vim.ui.select = function(items, _, done)
+  for _, s in ipairs(items) do if s.key == keys[2] then return done(s) end end
+end
+vim.cmd("tab Titan")
+local function shown(b) return #vim.fn.win_findbuf(b) end
+local f1, f2 = C.feeds[keys[1]], C.feeds[keys[2]]
+check(wait(1000, function() return shown(f2.buf) == 1 end) and shown(f1.buf) == 1 and shown(f1.prompt) == 1 and shown(f2.prompt) == 1
+  and #vim.api.nvim_list_tabpages() == 1 and vim.api.nvim_get_current_buf() == f2.prompt,
+  "under neorex :tab Titan opens the session in its own pane beside the one in view, each with its prompt: "
+  .. vim.inspect({ f1 = shown(f1.buf), p1 = shown(f1.prompt), f2 = shown(f2.buf), p2 = shown(f2.prompt), tabs = #vim.api.nvim_list_tabpages(),
+    cur = vim.api.nvim_buf_get_name(vim.api.nvim_get_current_buf()), wins = vim.tbl_map(function(w) return vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)) end, vim.api.nvim_list_wins()) }))
+vim.cmd("stopinsert")
+for _, w in ipairs(vim.fn.win_findbuf(f2.prompt)) do vim.api.nvim_win_close(w, true) end
+for _, w in ipairs(vim.fn.win_findbuf(f2.buf)) do vim.api.nvim_win_close(w, true) end
+vim.g.neorex = nil
+vim.ui.select = function(items, _, done) done(items[1]) end
 titan.open(keys[2])
 -- Another session opened in the same windows, then closed: the window
 -- falls back to the first one's feed, which gets its prompt back.
@@ -297,6 +504,119 @@ do
   check(wait(2000, said) and ntabs() == tabs, "a change that can't open leaves no empty tab, and says why: " .. vim.inspect(notices))
   vim.api.nvim_del_autocmd(broken)
   f:receive({ type = "update", session = keys[2], t = 0, items = { vim.tbl_extend("force", edit, { id = 99997, request_id = "r3", rev = 2, status = "denied" }) } })
+
+  -- Under neorex (one tab page, each window a Rex pane) the change opens in
+  -- two panes beside the feed instead, and d closes them; neorex = false
+  -- or plain Neovim (kitty) keeps the tab.
+  check(not require("titan").neorex(), "without neorex, its settings are off")
+  vim.g.neorex = true
+  check(require("titan").neorex(), "under neorex they are on")
+  local nwins = #vim.api.nvim_tabpage_list_wins(0)
+  local neo = vim.tbl_extend("force", edit, { id = 99996, request_id = "r4" })
+  f:receive({ type = "append", session = keys[2], t = 0, items = { neo } })
+  check(wait(2000, function() return #vim.api.nvim_tabpage_list_wins(0) == nwins + 2 end) and ntabs() == tabs,
+    "under neorex the change opens in two panes, no tab: " .. #vim.api.nvim_tabpage_list_wins(0) .. " windows, " .. ntabs() .. " tabs")
+  local cur = vim.api.nvim_get_current_win()
+  check(vim.wo[cur].diff and vim.wo[cur].winbar:find("a allow", 1, true) ~= nil, "side by side, with its keys")
+  sent = nil
+  f.request = function(self, op) sent = op; return request(self, op) end
+  vim.api.nvim_feedkeys("d", "x", false)
+  f.request = nil
+  check(#vim.api.nvim_tabpage_list_wins(0) == nwins and sent and sent.request_id == "r4", "d denies it and closes both panes: " .. #vim.api.nvim_tabpage_list_wins(0))
+  vim.cmd("stopinsert")
+  -- Rex gives focus back to the feed's pane after its palette closes: the
+  -- prompt keeps it.
+  f:focus_prompt()
+  local pwin = vim.api.nvim_get_current_win()
+  vim.api.nvim_set_current_win(vim.fn.win_findbuf(f.buf)[1])
+  check(wait(1000, function() return vim.api.nvim_get_current_win() == pwin end), "under neorex the prompt keeps focus when Rex hands it back to the feed")
+  vim.wait(50)
+  vim.api.nvim_set_current_win(vim.fn.win_findbuf(f.buf)[1])
+  vim.wait(100)
+  check(vim.api.nvim_get_current_win() ~= pwin, "once, so moving to the feed by hand later stays there")
+  vim.cmd("stopinsert")
+  require("titan").config.neorex = false
+  check(not require("titan").neorex(), "neorex = false turns them off")
+  require("titan").config.neorex = true
+  vim.g.neorex = nil
+  f:receive({ type = "update", session = keys[2], t = 0, items = { vim.tbl_extend("force", neo, { rev = 2, status = "denied" }) } })
+
+  -- Under neorex a session's pane is mddog: a Rex pane above the feed's,
+  -- whose window closes; its file the whole conversation, then the reply
+  -- being written; another session in that prompt closes it.
+  do
+    local View, Reader = require("titan.view"), require("titan.reader")
+    local saved = { run = View.run, rex = View.rex, cmd = Reader.cmd, block = vim.env.REX_BLOCK, every = View.every }
+    local calls, made = {}, {}
+    View.rex = function() return "rex" end
+    View.every = 50
+    Reader.cmd = "nvim"
+    vim.env.REX_BLOCK = "block:me"
+    View.run = function(argv)
+      calls[#calls + 1] = argv
+      local cmd = table.concat(argv, " ", 2)
+      if cmd:find("^block ls") then
+        local list = { { block_id = "block:me", window_id = "w1", label = "me" } }
+        for _, w in ipairs(vim.api.nvim_list_wins()) do
+          local tail = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)):match("^titan://[^/]+/(.*)$")
+          if tail then list[#list + 1] = { block_id = "block:" .. tail, window_id = "w1", label = tail } end
+        end
+        for b in pairs(made) do list[#list + 1] = { block_id = b, window_id = "w1", label = "mdd" } end
+        return vim.json.encode({ blocks = list })
+      elseif cmd:find("^split") then
+        local b = "block:mdd" .. (#vim.tbl_keys(made) + 1)
+        made[b] = true
+        return vim.json.encode({ block_ids = { b } })
+      elseif cmd:find("^block close") then
+        made[argv[4]] = nil
+        return ""
+      end
+      return ""
+    end
+    vim.g.neorex = true
+    local g = C.feeds[keys[2]]
+    titan.open(keys[2])
+    check(wait(3000, function() return View.panes[keys[2]] ~= nil and #vim.fn.win_findbuf(g.buf) == 0 end) and #vim.fn.win_findbuf(g.prompt) == 1,
+      "under neorex the session opens in mddog in the feed's place, its prompt kept: " .. vim.inspect(View.panes))
+    local split
+    for _, c in ipairs(calls) do if c[2] == "split" then split = table.concat(c, " ") end end
+    check(split and split:find("-b block:S2", 1, true) and split:find("--split above", 1, true) and split:find(View.file(keys[2]), 1, true),
+      "the mddog pane opens above the feed's, on the session's file: " .. tostring(split))
+    local function file() return table.concat(vim.fn.readfile(View.file(keys[2])), "\n") end
+    check(wait(3000, function() return View.base[keys[2]] ~= nil and file() == table.concat(vim.split(View.base[keys[2]], "\n"), "\n"):gsub("\n$", "") end),
+      "its file is the whole conversation: " .. file():sub(1, 60))
+    local whole = View.base[keys[2]]
+    g.queue[#g.queue + 1] = { type = "stream", text = "being written" }
+    g:flush()
+    check(wait(1000, function() return file() == View.with_live(whole, "being written") end), "the reply being written shows at its end: " .. file():sub(-60))
+    -- A question Claude asks shows in full at the end of the pane while
+    -- it's asked (Rex's palette cuts long lines), and goes once answered.
+    do
+      local long = ("a long description that Rex's palette would cut "):rep(4)
+      local saved_select, picked = vim.ui.select, nil
+      vim.ui.select = function(_, _, on) picked = on end
+      local answered = false
+      require("titan.questions").ask({ { header = "Include how", question = "How should it come in?",
+        options = { { label = "Forks", description = long }, { label = "Copy" } } } }, function() answered = true end, keys[2])
+      check(file():find("## Claude asks", 1, true) ~= nil and file():find(long, 1, true) ~= nil
+        and file():find("**Include how** · How should it come in?", 1, true) ~= nil and file():find("2. **Copy**", 1, true) ~= nil,
+        "a question shows in full in the session's pane while asked: " .. file():sub(-200))
+      picked(nil)
+      check(answered and file():find("## Claude asks", 1, true) == nil and file() == View.with_live(whole, "being written"),
+        "and goes once answered or left: " .. file():sub(-80))
+      vim.ui.select = saved_select
+    end
+    vim.cmd("stopinsert")
+    titan.open(keys[1])
+    check(wait(3000, function() return View.panes[keys[2]] == nil and View.panes[keys[1]] ~= nil end),
+      "another session in that prompt closes its mddog pane and opens its own: " .. vim.inspect(View.panes))
+    vim.cmd("stopinsert")
+    View.close_all()
+    vim.g.neorex = nil
+    View.run, View.rex, Reader.cmd, vim.env.REX_BLOCK, View.every = saved.run, saved.rex, saved.cmd, saved.block, saved.every
+    titan.open(keys[2])
+    vim.cmd("stopinsert")
+  end
 
   -- A command Claude asks to run shows whole in the feed, and in short in
   -- the prompt's bar, so the answer is to the command and not its summary.
@@ -462,6 +782,17 @@ do
   local file = project .. "/../shared.md"
   vim.cmd("silent write " .. vim.fn.fnameescape(file))
   vim.cmd("tabclose")
+  -- Under neorex (one tab page) it opens in a pane beside instead.
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_get_name(b):find("%-shared%.md$") then vim.api.nvim_buf_delete(b, { force = true }) end
+  end
+  vim.g.neorex = true
+  local nw = #vim.api.nvim_tabpage_list_wins(0)
+  vim.cmd("Titan share")
+  check(wait(3000, function() return #vim.api.nvim_tabpage_list_wins(0) == nw + 1 end) and #vim.api.nvim_list_tabpages() == tabs,
+    "under neorex :Titan share opens a pane beside, no tab: " .. #vim.api.nvim_tabpage_list_wins(0) .. " windows, " .. #vim.api.nvim_list_tabpages() .. " tabs")
+  vim.api.nvim_buf_delete(0, { force = true })
+  vim.g.neorex = nil
   local count = #C.sessions
   vim.cmd("cd " .. vim.fn.fnameescape(project))
   vim.cmd("Titan continue " .. vim.fn.fnameescape(file))
@@ -592,6 +923,16 @@ if not flood then
   check(text():find("add a dark theme", 1, true) and text():find("A dark theme", 1, true) and text():find("?? notes.txt", 1, true) and text():find("theme.yaml", 1, true),
     "its goal, the commit on its branch, what isn't committed, and the change")
   io.stdout:write(text() .. "\n")
+  -- :Titan space delete: asks whether its worktree goes too; kept, the
+  -- Space is out of the list while its worktree and session stay.
+  local asked
+  titan.config.ask = function(_, choices, done) asked = choices; done(choices[1]) end
+  vim.ui.select = function(items, _, done) done(items[1]) end
+  vim.cmd("Titan space delete")
+  check(wait(5000, function() return #C.spaces == 0 end), ":Titan space delete takes the Space out of the list")
+  check(asked and #asked == 3 and asked[2].label:find("worktree", 1, true) ~= nil, "asking whether its worktree goes too: " .. vim.inspect(asked))
+  check(vim.fn.isdirectory(tab_dir) == 1, "its worktree kept")
+  check(vim.iter(C.sessions):any(function(s) return s.key == agent end), "and its session")
 end
 
 -- :Titan restart: titand ends and is started again, the sessions and the
@@ -628,6 +969,10 @@ if not flood then
   local layout = #vim.api.nvim_tabpage_list_wins(0)
   local session = vim.fn.tempname() .. ".vim"
   vim.o.sessionoptions = "blank,buffers,curdir,folds,help,tabpages,winsize,terminal"
+  -- Saved at another size, with numbers on: it comes back as Titan's.
+  local pw = vim.fn.win_findbuf(C.feeds[keys[1]].prompt)[1]
+  vim.api.nvim_win_set_height(pw, 15)
+  vim.wo[pw].number = true
   vim.cmd("mksession! " .. vim.fn.fnameescape(session))
   local old = C.feeds[keys[1]]
   C.feeds[keys[1]] = nil
@@ -650,6 +995,8 @@ if not flood then
   check(#vim.api.nvim_tabpage_list_wins(0) == layout, "and nothing else: " .. #vim.api.nvim_tabpage_list_wins(0) .. " windows of " .. layout)
   local leftover = vim.tbl_filter(function(b) return vim.api.nvim_buf_get_name(b):find("^titan%-restored://") ~= nil end, vim.api.nvim_list_bufs())
   check(#leftover == 0, "and the empty stand-ins are gone: " .. #leftover)
+  local pwin = vim.fn.win_findbuf(C.feeds[keys[1]].prompt)[1]
+  check(vim.api.nvim_win_get_height(pwin) == 6 and not vim.wo[pwin].number, "and the prompt is its own height again, without numbers: " .. vim.api.nvim_win_get_height(pwin))
   local f1 = C.feeds[keys[1]]
   if vim.fn.exists(":bcd") == 2 then
     -- Once titand's list comes, the feed has its session's folder.

@@ -11,7 +11,7 @@ mkdir -p "$w/project/config"; printf 'version: 1\nsessions: opt-in\n' > "$w/proj
 (cd "$w/project" && git init -q && git add . && git -c user.name=t -c user.email=t@t commit -q -m start)
 mkdir -p "$w/config/titan"
 # Titan's config is the check's own, not this Mac's.
-export XDG_CONFIG_HOME="$w/config" TITAN_GPUI_SUPPORT_DIR="$w/support" CLAUDE_CONFIG_DIR="$w/claude" TITAN_GPUI_SCRIPT=1 TITAND_SOCKET="$w/t.sock"
+export XDG_CACHE_HOME="$w/cache" XDG_DATA_HOME="$w/data" XDG_CONFIG_HOME="$w/config" TITAN_GPUI_SUPPORT_DIR="$w/support" CLAUDE_CONFIG_DIR="$w/claude" TITAN_GPUI_SCRIPT=1 TITAND_SOCKET="$w/t.sock"
 if [ "$1" = flood ]; then claude="$here/fake_flood.py"; else claude="$repo/crates/titan-core/tests/fake_claude.py"; fi
 # Run from inside an agent, the fake would pass for an outside one, which
 # Titan's tools refuse.
@@ -28,4 +28,5 @@ chmod +x "$w/titand.sh"
 "$w/titand.sh" &
 trap 'kill $(cat "$w/titand.pid") 2>/dev/null; sleep 0.3; rm -rf "$w" "$w.worktrees"' EXIT
 sleep 0.5
-nvim --headless -u NONE -l "$here/check.lua" "$here/.." "$w/project" "$1" "$w/titand.sh"
+# The reader opens and closes panes: none of this terminal's.
+env -u REX_BLOCK -u TMUX -u KITTY_WINDOW_ID -u WEZTERM_PANE -u ITERM_SESSION_ID TERM_PROGRAM= nvim --headless -u NONE -l "$here/check.lua" "$here/.." "$w/project" "$1" "$w/titand.sh"

@@ -424,6 +424,18 @@ impl Host {
         self.sessions.iter_mut().find(|h| h.key == key)
     }
 
+    /// Session `key` closed and forgotten; false when there is none.
+    pub(crate) fn end_session(&mut self, key: &str) -> bool {
+        let Some(at) = self.sessions.iter().position(|h| h.key == key) else { return false };
+        let mut h = self.sessions.remove(at);
+        h.session.close();
+        for cl in self.clients.values_mut() {
+            cl.views.remove(key);
+        }
+        self.save(true);
+        true
+    }
+
     /// Session `key`'s folder, sent with "created" so Neovim can move the tab
     /// there before the session list names it (a Space's worktree).
     fn session_cwd(&self, key: &str) -> Option<PathBuf> {
@@ -520,7 +532,7 @@ impl Host {
             }
             "export" => {
                 let (tx, rx) = std::sync::mpsc::channel();
-                self.export(&key, c["shared"].as_bool().unwrap_or(false), tx);
+                self.export(&key, c["shared"].as_bool().unwrap_or(false), c["pictures"].as_bool().unwrap_or(false), tx);
                 self.boards.push((client, req, rx));
             }
             "continue" => {
@@ -591,6 +603,10 @@ impl Host {
                     Err(why) => fail(self, &why),
                 }
             }
+            "delete_space" => match self.delete_space(c["space"].as_str().unwrap_or_default(), c["worktree"].as_bool().unwrap_or(false)) {
+                Ok(()) => self.reply(client, json!({ "type": "deleted", "req": req })),
+                Err(why) => fail(self, &why),
+            },
             "open_space" => match self.open_space(c["space"].as_str().unwrap_or_default()) {
                 Ok(session) => {
                     let cwd = self.session_cwd(&session);
@@ -650,15 +666,9 @@ impl Host {
                 }
             }
             "end" => {
-                let Some(at) = self.sessions.iter().position(|h| h.key == key) else {
+                if !self.end_session(&key) {
                     return fail(self, "no such session");
-                };
-                let mut h = self.sessions.remove(at);
-                h.session.close();
-                for cl in self.clients.values_mut() {
-                    cl.views.remove(&key);
                 }
-                self.save(true);
             }
             _ => {
                 let Some(h) = self.hosted(&key) else {

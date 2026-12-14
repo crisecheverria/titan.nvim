@@ -251,6 +251,14 @@ pub fn rank_sessions(sessions: &[Past], query: &str, folder: Option<&str>, exclu
 /// one line, its output left out, so a long session still reads as the
 /// conversation it was (Swift's `SessionExport.markdown`).
 pub fn markdown(items: &[FeedItem], title: Option<&str>, folder: Option<&str>, id: Option<&str>) -> String {
+    markdown_with(items, title, folder, id, false)
+}
+
+/// As `markdown`, and with `pictures` the pictures in it as images to show:
+/// what the person attached to a message, under it, and what a tool handed
+/// back, under its call; each a file in a private folder (`save_picture`).
+/// For a reader on this Mac; not what goes to Claude or someone else.
+pub fn markdown_with(items: &[FeedItem], title: Option<&str>, folder: Option<&str>, id: Option<&str>, pictures: bool) -> String {
     let mut out = format!("# {}\n\n", title.filter(|t| !t.is_empty()).unwrap_or("Claude session"));
     let mut about = Vec::new();
     if let Some(folder) = folder {
@@ -277,12 +285,28 @@ pub fn markdown(items: &[FeedItem], title: Option<&str>, folder: Option<&str>, i
             *out += &format!("## {heading}\n\n{}\n\n", text.trim());
         };
         match &item.kind {
-            ItemKind::User(text) if !text.is_empty() => section("You", text, &mut out),
+            ItemKind::User(text) if !text.is_empty() || (pictures && !item.attachments.is_empty()) => {
+                section("You", text, &mut out);
+                if pictures {
+                    for path in attached_pictures(item) {
+                        out += &format!("![]({})\n\n", picture_link(&path));
+                    }
+                }
+            }
             ItemKind::Assistant(text) if !text.trim().is_empty() => section("Claude", text, &mut out),
             ItemKind::Tool { name, summary, .. } => {
                 let what = item.tool_description.as_deref().unwrap_or(summary);
                 out += &format!("- {name}{}\n", if what.is_empty() { String::new() } else { format!(": {}", one_line(what)) });
                 in_tools = true;
+            }
+            ItemKind::ToolResult { .. } if pictures && !item.pictures.is_empty() => {
+                if in_tools {
+                    out.push('\n');
+                    in_tools = false;
+                }
+                for path in &item.pictures {
+                    out += &format!("![]({})\n\n", picture_link(path));
+                }
             }
             ItemKind::Notice(text) => {
                 if in_tools {
@@ -295,6 +319,32 @@ pub fn markdown(items: &[FeedItem], title: Option<&str>, folder: Option<&str>, i
         }
     }
     format!("{}\n", out.trim())
+}
+
+/// The pictures attached to a message, as files: an image sent whole saved
+/// once (`save_picture`), a file attached that is a picture as it is.
+fn attached_pictures(item: &FeedItem) -> Vec<String> {
+    use crate::feed::Attachment;
+    item.attachments
+        .iter()
+        .filter_map(|a| match a {
+            Attachment::Image { base64, media_type, .. } => {
+                crate::feed::save_picture(&serde_json::json!({ "type": "base64", "data": base64, "media_type": media_type }))
+            }
+            Attachment::File(path) if is_picture(path) && Path::new(path).is_file() => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn is_picture(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| lower.ends_with(e))
+}
+
+/// A path as a Markdown link target: spaces and brackets escaped.
+fn picture_link(path: &str) -> String {
+    path.replace(' ', "%20").replace('(', "%28").replace(')', "%29")
 }
 
 /// Where `@@` writes the sessions it mentions, one file each, rewritten
@@ -370,6 +420,25 @@ mod tests {
         assert_eq!(session_query("see @@sess"), Some(("sess", 4)));
         assert_eq!(session_query("x@@y"), None);
         assert_eq!(session_query("@@a b"), None);
+    }
+
+    #[test]
+    fn pictures_show_only_when_asked() {
+        use crate::feed::Attachment;
+        // A 1x1 PNG.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let mut asked = FeedItem::new(ItemKind::User("what is this?".into()));
+        asked.attachments.push(Attachment::Image { name: "shot.png".into(), base64: png.into(), media_type: "image/png".into() });
+        let call = FeedItem::new(ItemKind::Tool { id: "t1".into(), name: "Read".into(), summary: "/tmp/a b.png".into() });
+        let mut result = FeedItem::new(ItemKind::ToolResult { tool_id: "t1".into(), text: String::new(), is_error: false });
+        result.pictures.push("/tmp/a b (1).png".into());
+        let items = [asked, call, result, FeedItem::new(ItemKind::Assistant("A screenshot.".into()))];
+        let plain = markdown(&items, None, None, None);
+        assert!(!plain.contains("!["), "no pictures unless asked: {plain}");
+        let with = markdown_with(&items, None, None, None, true);
+        let attached = with.split("## You\n\nwhat is this?\n\n![](").nth(1).expect("the attached picture under its message");
+        assert!(std::path::Path::new(attached.split(')').next().unwrap()).is_file(), "saved to a file: {with}");
+        assert!(with.contains("- Read: /tmp/a b.png\n\n![](/tmp/a%20b%20%281%29.png)\n\n## Claude"), "a tool's picture under its call, escaped: {with}");
     }
 
     #[test]

@@ -23,6 +23,11 @@ function P.can_draw()
   end
   if supported == nil then
     supported = false
+    -- Under neorex no terminal answers the question: the reply comes back
+    -- as keys typed in a window (`\27_Gi=…;EINVAL…`), so it isn't asked.
+    if vim.g.neorex then
+      return false
+    end
     local ok, img = pcall(function() return vim.ui.img end)
     if ok and img and img._supported then
       local asked, yes = pcall(img._supported, { timeout = 500 })

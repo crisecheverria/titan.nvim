@@ -561,6 +561,23 @@ fn a_space_works_in_a_worktree_of_its_own() {
     host.command(1, &json!({ "op": "open_space", "space": space }));
     let again = c.until(&mut host, 10., "the session again", |v| v["type"] == "created" && v["session"] != json!(agent));
     assert_eq!(again["cwd"].as_str().map(|p| std::fs::canonicalize(p).unwrap()), Some(std::fs::canonicalize(&tree).unwrap()));
+    let again = again["session"].as_str().unwrap().to_string();
+
+    // Deleted with its worktree: no longer listed, its checkout and session
+    // gone, its branch kept with its commits.
+    c.mark();
+    host.command(1, &json!({ "op": "delete_space", "req": 6, "space": space, "worktree": true }));
+    let deleted = c.until(&mut host, 10., "the Space deleted", |v| v["req"] == 6);
+    assert_eq!(deleted["type"], "deleted", "{deleted}");
+    c.until(&mut host, 5., "the Spaces without it", |v| v["type"] == "spaces" && v["spaces"].as_array().unwrap().is_empty());
+    assert!(!tree.exists(), "the worktree is still at {}", tree.display());
+    let list = c.until(&mut host, 5., "the sessions without its agent", |v| v["type"] == "sessions");
+    assert!(!sessions(&list).iter().any(|s| s["key"] == json!(again)), "{list}");
+    let branches = std::process::Command::new("git").args(["branch", "--list", "space/dark-mode"]).current_dir(&t.project).output().unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).contains("space/dark-mode"), "its branch went too");
+    host.command(1, &json!({ "op": "delete_space", "req": 7, "space": space }));
+    let twice = c.until(&mut host, 5., "deleting it again", |v| v["req"] == 7);
+    assert_eq!(twice["type"], "error");
 }
 
 

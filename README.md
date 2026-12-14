@@ -18,6 +18,9 @@ Made in honour of Neovim. Works on macOS and Linux.
 - Rust, through [rustup](https://rustup.rs): the plugin's build step compiles `titand`
 - Optional:
   - tmux, or Rex on macOS: where sessions open their shells
+  - [mddog](https://mddog.dev)'s reader (`mdd`): behind `R` and `:Titan read`, and the session panes under neorex
+  - [neorex](https://github.com/alexrlocke/neorex), with Rex: Neovim whose windows are Rex panes (see [neorex](#neorex))
+  - titan.nvim downloads both itself, at versions it pins; that needs `curl` and `tar`
   - Google Chrome and `npx` (Node): the sessions' browser
   - Notifications: `terminal-notifier` on macOS (clickable), `notify-send` on Linux
 
@@ -95,16 +98,19 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 | `:Titan mode [mode]` | Sets its permission mode: manual, acceptEdits, auto, bypassPermissions |
 | `:Titan export` | Opens the conversation in view as Markdown in a new tab; `:w` saves it |
 | `:Titan copy` | Copies that Markdown to the clipboard |
+| `:Titan read` | Opens the conversation in a Markdown reader beside Neovim (see [Markdown](#markdown)) |
 | `:Titan share` | Opens a cleaned copy to give someone: secrets, emails, your home folder and login hidden |
 | `:Titan continue <file>` | Starts a session that carries on from a shared copy; its first message waits in the prompt |
 | `:Titan inbox` | Everything that needs you, across sessions, most pressing first |
 | `:Titan space` | Makes a Space: asks its name, its goal and the project folder |
 | `:Titan spaces` | The Spaces: picks one and opens its session |
+| `:Titan space delete` | Takes a Space no longer used out of the list; asks whether its worktree goes too |
 | `:Titan board` | Where the work stands in the Space in view (or one you pick) |
 | `:Titan workers` | The session in view's summary, its workers and its timers and watches |
 | `:Titan mcp` | The session in view's MCP servers, as Claude reported them when it started: connected (✓), needs sign-in (⚑), failed (✗). `<CR>` shows a server's tools; `s` opens `claude` with `/mcp` in the session's folder, as its account, to sign in (the session picks the server up once restarted) |
 | `:Titan restart` | Ends titand and starts the build on disk, as after a rebuild. Sessions keep running, and the feeds open come back |
 | `:Titan build` | Builds titand and its helpers in the plugin's folder (`cargo build --release`), as after an update; then `:Titan restart`. On Neovim 0.12+ a progress message says which crate it compiles |
+| `:Titan tools` | Downloads mddog's reader and neorex at the versions titan.nvim pins, unless they're there, and says where each one is (see [neorex](#neorex)) |
 | `:Titan close` | Closes the feed in view; the session keeps running |
 | `:Titan end` | Ends the session in view |
 | `:Titan stats` | Shows how late the feed in view is drawing |
@@ -139,10 +145,102 @@ In the feed:
 | `a` / `A` / `d` | Allows once, allows always, or denies what Claude asks. While it waits, the feed shows what it would do in full (the command, the file, or the tool's input) and the prompt's bar shows it in short |
 | `D` | Shows the change Claude asks to make: the whole file now and after, side by side in a new tab, where `a` / `A` / `d` answer it and `q` closes it. It opens by itself when the request arrives and closes once it is answered; `auto_diff = false` turns that off |
 | `gf` | Opens the tool's file |
+| `R` | Opens the reply under the cursor in the Markdown reader beside Neovim; elsewhere, the whole conversation |
 | `i` | Goes to the prompt box |
 
 While a session waits on you, its feed's bar and its prompt's bar turn the
 warning colour.
+
+### Markdown
+
+The feed's filetype is `titan`, read by Neovim's Markdown parser. Only
+your messages, Claude's replies and an open tool result are Markdown, each
+block on its own: the feed's own rows (`●` a tool, `⎿` its result, `✻`
+thinking, `⚠` a question) have titan.nvim's colours, so nothing takes them
+for a list, a quote or a code block. That also keeps a long feed fast:
+Neovim parses only the blocks on screen.
+
+- With [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim)
+  loaded, it draws the feed: titan.nvim adds `titan` to its `file_types`.
+  Lazy-loaded on `ft = "markdown"`, it isn't loaded yet when the feed opens;
+  add `"titan"` to that `ft` list.
+- Else titan.nvim draws it: headings without their `#` (the first two on a
+  band), code on a shaded ground, bullets, quote bars and rules.
+  `markdown = false` leaves only Neovim's own highlighting. Other plugins,
+  such as markview.nvim, draw it when `titan` is among their filetypes.
+
+A terminal draws every letter the same size, so no plugin can make a
+heading bigger in Neovim. For that, `R` (or `:Titan read`) opens the reply
+in [mddog](https://mddog.dev)'s reader (`mdd`) in a pane beside Neovim, in
+tmux, Rex, kitty, WezTerm, Ghostty or iTerm2. It draws real heading sizes, tables, diagrams
+and math. There is one reader for every session: reading again rewrites
+its file and mddog reloads it. It is found again after Neovim restarts (in
+Rex by its "Titan reader" label, in tmux, Ghostty and iTerm2 by its saved
+pane); kitty and WezTerm open another pane. Ghostty and iTerm2 open it
+with AppleScript: macOS may ask once to let the terminal control itself. Once open, it follows: each new reply of the
+session in view shows in it, and switching sessions shows that one's
+latest reply. It closes when Neovim quits.
+`reader = false` turns it off. `reader_whole = true` makes it show the
+whole conversation since the last `/clear`, kept whole as replies come,
+with its pictures: those attached to a message, those a tool hands back,
+and picture paths typed in a message. Under [neorex](#neorex) that's the
+default.
+
+### neorex
+
+[neorex](https://github.com/alexrlocke/neorex) runs Neovim inside Rex with
+each Neovim window as a Rex pane. titan.nvim notices when neorex runs it
+(`vim.g.neorex`) and works differently; in kitty, or in plain Neovim inside
+Rex, nothing changes. neorex isn't needed: without it, titan.nvim works as
+described above.
+
+Under neorex:
+
+- A session's pane is mddog, not the Neovim feed: the whole conversation
+  since the last `/clear`, its pictures, and the reply being written as it
+  comes. It stays at the end unless you scroll up. The prompt stays a
+  Neovim pane under it, 15% of its height when Rex's Autobalance Splits
+  setting is off (neorex asks for it off too). This needs mddog; without
+  it the feed stays in Neovim.
+- neorex has one tab page, so a change Claude asks to make opens before
+  and after in two panes instead of a tab, as do `:tab Titan` and
+  `:Titan share`.
+- Session lists show each session's folder and state in Rex's palette
+  (Rex 1.0.1 or newer).
+- Pictures in the feed aren't drawn; mddog shows them instead.
+- A question Claude asks shows in full at the end of the session's pane,
+  each option with its whole description, while Rex's palette asks it
+  (the palette cuts long lines).
+
+`neorex = false` turns all of this off.
+
+titan.nvim keeps its own copies of mddog's reader and neorex, at versions
+it pins, built from forks on the `titan` branch
+([mddog](https://github.com/crisecheverria/mddog),
+[neorex](https://github.com/crisecheverria/neorex); both MIT). Each is
+downloaded into `~/.local/share/nvim/titan/tools` the first time
+titan.nvim starts without it. Its checksum is checked before it's
+unpacked, and `:Titan tools` says where each one is. The reader uses this
+`mdd` before one on your PATH. `tools = false` downloads nothing and uses
+the PATH's.
+
+To have `nvim` start neorex in a Rex pane (`nvim`, `nvim .`, `nvim file`),
+and plain Neovim everywhere else, put this in your shell's startup file
+(zsh or bash):
+
+```sh
+nvim() {
+  local neorex="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/titan/tools/bin/neorex"
+  [ -x "$neorex" ] || neorex=$(command -v neorex)
+  if [ -n "$REX_BLOCK" ] && [ -z "$NVIM" ] && [ -n "$neorex" ]; then
+    "$neorex" "$@"
+  else
+    command nvim "$@"
+  fi
+}
+```
+
+`command nvim` is still plain Neovim in Rex.
 
 ### Claude's questions
 
@@ -230,6 +328,11 @@ works, and doesn't push, merge or open a pull request unless you ask.
 gone. Opening one goes to its session; one that ended starts again and
 carries its last conversation on.
 
+`:Titan space delete` takes a Space you no longer use out of the list. It
+asks first: delete only the Space (its worktree and session stay), or its
+worktree too (its session ends and what isn't committed there is lost; its
+branch keeps every commit).
+
 `:Titan board` shows where the work stands in the Space in view (or one you
 pick): its goal, what's committed on its branch, what isn't committed yet,
 and the change since it started.
@@ -309,6 +412,11 @@ require("titan").setup({
   follow_folder = true,  -- the feed and prompt go to the session's folder (:bcd on 0.13, else the tab's :tcd); "tab": always the tab
   pictures = 12,         -- a tool's pictures drawn this many rows tall (Neovim 0.13, kitty/Ghostty/Rex); false: a row with the path
   drops = true,          -- files dropped on the prompt are attached (pictures as pictures); <M-x> removes them; false: pasted as text
+  markdown = true,       -- titan.nvim draws the feed's Markdown when no Markdown plugin does; false: Neovim's highlighting only
+  reader = "mdd",        -- R and :Titan read open this Markdown reader beside Neovim (mddog); false: none
+  reader_whole = nil,    -- the reader shows the whole conversation, with pictures; nil: under neorex only
+  neorex = true,         -- under neorex, sessions show in mddog panes, and edits, :tab Titan and :Titan share open as panes
+  tools = true,          -- downloads its pinned mdd and neorex when missing (:Titan tools); false: the PATH's
   lists = nil,           -- added to vim.ui.select's options for :Titan and :Titan spaces; nil: with Snacks, your picker layout, whole
   auto_diff = true,      -- an edit Claude asks to make opens before/after in a tab
   -- ask = function(prompt, choices, done) ... end: how questions are put to you

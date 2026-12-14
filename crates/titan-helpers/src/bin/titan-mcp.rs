@@ -1,6 +1,8 @@
 //! `titan-mcp --agent KEY --socket PATH [--pane KEY] [--control PATH]
 //! [--workers] [--space] [--workers-only] [--no-session-tools]`: the MCP
 //! server Claude Code starts for Titan's tools (`titan_core::control::mcp`).
+//! `titan-mcp --benji [--write] [--mail] [--sessions]`: Benji's tools for
+//! any agent (`titan_core::control::benji_mcp`).
 //! Also the ACP bridge (`--acp-bridge`, `acp_bridge.rs`) and the taint hook.
 
 #[path = "../acp_bridge.rs"]
@@ -20,6 +22,11 @@ fn main() {
         return;
     }
     let stdin = std::io::stdin();
+    // Benji's tools for any agent (`benji_mcp.rs`).
+    if arguments.first().map(String::as_str) == Some(titan_core::control::benji_mcp::FLAG) {
+        titan_core::control::benji_mcp::serve(&arguments, stdin.lock(), std::io::stdout(), &titan_core::control::assistant_socket());
+        return;
+    }
     titan_core::control::mcp::serve(&arguments, stdin.lock(), std::io::stdout(), &titan_core::control::control_socket());
 }
 

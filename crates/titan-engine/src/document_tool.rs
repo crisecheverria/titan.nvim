@@ -313,11 +313,36 @@ fn replaced(xml: &str, old: &str, new: &str, all: bool) -> Result<(String, usize
         many if many > 1 && !all => return Err(format!("old is there {many} times: give more of the text around the one you mean, or all: true for every one.")),
         _ => {}
     }
+    // Only what differs is changed: what old and new begin and end with
+    // stays as it is, with its formatting. A whole sentence given to change
+    // its date changes the date alone, which keeps the date's bold.
+    let given: Vec<char> = new.chars().filter(|c| *c != '\r').collect();
+    let same_start = wanted.iter().zip(&given).take_while(|(a, b)| a == b).count();
+    let same_end = wanted[same_start..].iter().rev().zip(given[same_start..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let (cut, put) = (same_start..wanted.len() - same_end, given[same_start..given.len() - same_end].iter().collect::<String>());
     let mut changes: Vec<(Range<usize>, String)> = Vec::new();
     // Spaces at a piece's ends are kept only when its tag says so.
     let mut kept: Vec<usize> = Vec::new();
+    let mut keep_spaces = |piece: Option<usize>, changes: &mut Vec<(Range<usize>, String)>| {
+        let tag = &body.pieces[piece.unwrap_or_default()].tag;
+        if !xml[tag.clone()].contains("xml:space") && !kept.contains(&tag.start) {
+            kept.push(tag.start);
+            changes.push((tag.end - 1..tag.end - 1, " xml:space=\"preserve\"".into()));
+        }
+    };
     for (paragraph, start) in &places {
-        let span = &body.paragraphs[*paragraph][*start..*start + wanted.len()];
+        let shown = &body.paragraphs[*paragraph];
+        let span = &shown[start + cut.start..start + cut.end];
+        if span.is_empty() {
+            // Only added: into the piece of the letter before, else after.
+            let (at, by) = if cut.start > 0 { (shown[start + cut.start - 1].written.end, &shown[start + cut.start - 1]) } else { (shown[*start].written.start, &shown[*start]) };
+            if by.piece.is_none() {
+                return Err("new adds text beside a tab or a line break, which document_edit leaves as they are: give old with a letter of text on that side.".into());
+            }
+            changes.push((at..at, written(&put)));
+            keep_spaces(by.piece, &mut changes);
+            continue;
+        }
         if span.iter().any(|c| c.piece.is_none()) {
             return Err("old goes across a tab or a line break, which document_edit leaves as they are: change the text on one side of it.".into());
         }
@@ -326,12 +351,8 @@ fn replaced(xml: &str, old: &str, new: &str, all: bool) -> Result<(String, usize
             let piece = span[first].piece;
             let last = (first..span.len()).take_while(|i| span[*i].piece == piece).last().unwrap_or(first);
             // The new text goes where the old began; the rest of the old is taken out.
-            changes.push((span[first].written.start..span[last].written.end, if first == 0 { written(new) } else { String::new() }));
-            let tag = &body.pieces[piece.unwrap_or_default()].tag;
-            if !xml[tag.clone()].contains("xml:space") && !kept.contains(&tag.start) {
-                kept.push(tag.start);
-                changes.push((tag.end - 1..tag.end - 1, " xml:space=\"preserve\"".into()));
-            }
+            changes.push((span[first].written.start..span[last].written.end, if first == 0 { written(&put) } else { String::new() }));
+            keep_spaces(piece, &mut changes);
             first = last + 1;
         }
     }
@@ -482,7 +503,35 @@ fn edit(path: &Path, old: &str, new: &str, all: bool) -> Result<String, String> 
     }
     let work = Work::new()?;
     let (copy, xml) = work.open(path)?;
-    let (changed, places) = replaced(&xml, old, new, all)?;
+    let (changed, places) = match replaced(&xml, old, new, all) {
+        Ok(done) => done,
+        // Several paragraphs given at once, as document_read shows them, a
+        // line each: changed a paragraph at a time, when new has a line for
+        // each. Blank lines don't count: models add them between paragraphs.
+        Err(why) if old.contains('\n') => {
+            let lines = |text: &str| text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).map(str::to_string).collect::<Vec<_>>();
+            let (olds, news) = (lines(old), lines(new));
+            if olds.len() != news.len() {
+                return Err(format!(
+                    "{why} old has {} paragraphs and new {} lines: change one paragraph at a time, or give new a line for each paragraph of old.",
+                    olds.len(),
+                    news.len()
+                ));
+            }
+            let mut xml = xml.clone();
+            let mut places = 0;
+            for (old, new) in olds.iter().zip(&news).filter(|(o, n)| o != n) {
+                let (changed, here) = replaced(&xml, old, new, all).map_err(|why| format!("In the paragraph \"{}\": {why} Nothing was changed.", crate::clip(old, 60)))?;
+                xml = changed;
+                places += here;
+            }
+            if places == 0 {
+                return Err("old and new are the same: nothing to change.".into());
+            }
+            (xml, places)
+        }
+        Err(why) => return Err(why),
+    };
     std::fs::write(work.0.join(BODY), changed).map_err(|e| format!("The change couldn't be written: {e}"))?;
     // The copy's body is replaced in its zip; the rest of it isn't touched.
     let zipped = Command::new("/usr/bin/zip").current_dir(&work.0).args(["-q", "-X", "document.docx", BODY]).output().map_err(|e| format!("zip couldn't be run: {e}"))?;
@@ -547,6 +596,18 @@ mod tests {
         // Nothing else moved.
         assert_eq!(shown(&xml)[1..], shown(DOC)[1..]);
         assert!(xml.contains("<w:delText>gone</w:delText>") && xml.contains("<w:tab w:val=\"left\"/>"));
+    }
+
+    #[test]
+    fn only_what_differs_changes_so_formatting_stays() {
+        // A whole phrase given, to change one word: the bold word changes in its own run.
+        let (xml, _) = replaced(DOC, "The quick brown fox", "The quick black fox", false).unwrap();
+        assert_eq!(shown(&xml)[0], "The quick black fox & co.");
+        assert!(xml.contains("<w:t>The quick </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">black</w:t>"), "{xml}");
+        // Only added: it goes in where it's added, the rest untouched.
+        let (xml, _) = replaced(DOC, "quick brown", "quick dark brown", false).unwrap();
+        assert_eq!(shown(&xml)[0], "The quick dark brown fox & co.");
+        assert!(xml.contains("<w:t xml:space=\"preserve\">The quick dark </w:t>") && xml.contains("<w:b/></w:rPr><w:t>brown</w:t>"), "{xml}");
     }
 
     #[test]
@@ -617,10 +678,16 @@ mod tests {
         let read = call(READ, json!({"path": "notes [draft].docx"})).unwrap();
         assert!(read.contains("Ship the second version in June."), "{read}");
         assert!(call(READ, json!({"path": "notes [draft].docx", "from": 99})).unwrap_err().contains("there is none at 99"));
+        // Two paragraphs at once, as document_read shows them: a paragraph at a time.
+        let both = call(EDIT, json!({"path": "notes [draft].docx", "old": "Plan\nShip the second version in June.", "new": "Our plan\n\nShip the second version in July."})).unwrap();
+        assert!(both.contains("in 2 places"), "{both}");
+        assert!(call(READ, json!({"path": "notes [draft].docx"})).unwrap().contains("Our plan\nShip the second version in July."));
+        let why = call(EDIT, json!({"path": "notes [draft].docx", "old": "Our plan\nShip the second version in July.", "new": "One line only"})).unwrap_err();
+        assert!(why.contains("2 paragraphs and new 1 lines"), "{why}");
 
         // macOS still opens it, and nothing was left beside it.
         let opened = Command::new("/usr/bin/textutil").args(["-convert", "txt", "-stdout"]).arg(folder.join("notes [draft].docx")).output().unwrap();
-        assert!(opened.status.success() && String::from_utf8_lossy(&opened.stdout).contains("second version in June"));
+        assert!(opened.status.success() && String::from_utf8_lossy(&opened.stdout).contains("second version in July"));
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&folder);
     }

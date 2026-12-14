@@ -213,6 +213,44 @@ pub struct Settings {
     /// `assistant-sound`: Benji's click when it attaches to a window; on
     /// unless `off`.
     pub assistant_sound: bool,
+    /// `menu-bar-icon`: Benji's item in the menu bar, with Settings and Quit
+    /// in its menu; on unless `off`.
+    pub menu_bar_icon: bool,
+    /// `assistant-mode`: how a new Benji's session starts, what it may do
+    /// without asking; ask first unless set. One whose mode was chosen keeps it.
+    pub assistant_mode: crate::PermissionMode,
+    /// `fix-english-key`: the keys that send the text selected in any app
+    /// to be corrected and put back (`fix_english.rs`); none: `off`.
+    pub fix_english_key: Option<String>,
+    /// `quick-ask-key`: the keys that open Quick Ask under the notch, a
+    /// question for the free model with Reminders and Calendar
+    /// (`quick_ask.rs`); none: `off`.
+    pub quick_ask_key: Option<String>,
+    /// `point-key`: the keys that ask about what's under the pointer (a
+    /// message, an event), `None` for off.
+    pub point_key: Option<String>,
+    /// `pick-key`: the keys that let you click something in any app for
+    /// the Benji at home to read (its Point button), `None` for off.
+    pub pick_key: Option<String>,
+    /// `translate-key`: the keys that translate the text selected in any
+    /// app with the Mac's own Translation, and put it on the clipboard
+    /// (`translate.rs`); none: `off`.
+    pub translate_key: Option<String>,
+    /// `summarize-key`: the keys that summarize the mail selected in Mail,
+    /// or the text selected in any app, with the free model on this Mac
+    /// (`summary.rs`); none: `off`.
+    pub summarize_key: Option<String>,
+    /// `translate-languages`: the languages Translate goes between, as
+    /// codes (`en, sv`): text in the first becomes the second, any other
+    /// becomes the first. Unless set: English and the Mac's other language.
+    pub translate_languages: Vec<String>,
+    /// `fix-english-model`: `local`, a free model on this Mac (the
+    /// default: Benji's download, or a `.gguf` file), or `haiku` (Claude).
+    pub fix_english_model: crate::fix_english::Model,
+    /// `local-model`: the model on this Mac the free helpers use: `small`
+    /// (the default), `medium`, `large`, a `.gguf` file, or a server on this
+    /// Mac and its model (`http://localhost:11434/v1 qwen3.5:9b`).
+    pub local_model: crate::local_model::Choice,
     /// `acp-agents`: experimental, sessions with agents other than Claude
     /// over ACP (Antigravity, `acp.rs`) from the palette.
     pub acp_agents: bool,
@@ -221,6 +259,20 @@ pub struct Settings {
     pub editor: String,
     pub problems: Vec<String>,
 }
+
+/// Fix my English's keys unless `fix-english-key` says otherwise: ⌃⌥E.
+pub const DEFAULT_FIX_ENGLISH_KEY: &str = "ctrl+alt+e";
+/// Quick Ask's keys unless `quick-ask-key` says otherwise: ⌃⌥A.
+pub const DEFAULT_QUICK_ASK_KEY: &str = "ctrl+alt+a";
+/// Point and ask's keys unless `point-key` says otherwise: ⌃⌥P. Not
+/// ⌃⌥Space, macOS's key for the next input source.
+pub const DEFAULT_POINT_KEY: &str = "ctrl+alt+p";
+/// Point for a Benji unless `pick-key` says otherwise: ⌃⌥B.
+pub const DEFAULT_PICK_KEY: &str = "ctrl+alt+b";
+/// Translate's keys unless `translate-key` says otherwise: ⌃⌥T.
+pub const DEFAULT_TRANSLATE_KEY: &str = "ctrl+alt+t";
+/// Summarize's keys unless `summarize-key` says otherwise: ⌃⌥S.
+pub const DEFAULT_SUMMARIZE_KEY: &str = "ctrl+alt+s";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -245,6 +297,17 @@ impl Default for Settings {
             assistant_avatar: None,
             assistant_color: None,
             assistant_sound: true,
+            menu_bar_icon: true,
+            assistant_mode: crate::PermissionMode::Ask,
+            fix_english_key: Some(DEFAULT_FIX_ENGLISH_KEY.into()),
+            fix_english_model: crate::fix_english::Model::default(),
+            local_model: crate::local_model::Choice::default(),
+            quick_ask_key: Some(DEFAULT_QUICK_ASK_KEY.into()),
+            point_key: Some(DEFAULT_POINT_KEY.into()),
+            pick_key: Some(DEFAULT_PICK_KEY.into()),
+            translate_key: Some(DEFAULT_TRANSLATE_KEY.into()),
+            summarize_key: Some(DEFAULT_SUMMARIZE_KEY.into()),
+            translate_languages: Vec::new(),
             editor: "nvim".into(),
             acp_agents: false,
             problems: Vec::new(),
@@ -347,6 +410,61 @@ impl Settings {
                     "on" => s.assistant_sound = true,
                     "off" => s.assistant_sound = false,
                     _ => bad(format!("assistant-sound is on or off, not \"{value}\"")),
+                },
+                "menu-bar-icon" => match value.trim() {
+                    "on" => s.menu_bar_icon = true,
+                    "off" => s.menu_bar_icon = false,
+                    _ => bad(format!("menu-bar-icon is on or off, not \"{value}\"")),
+                },
+                "assistant-mode" => match crate::PermissionMode::parse(value) {
+                    Some(mode) => s.assistant_mode = mode,
+                    None => bad(format!("assistant-mode is ask, edits, auto or yolo, not \"{value}\"")),
+                },
+                "fix-english-key" => match value.trim() {
+                    "off" | "none" => s.fix_english_key = None,
+                    "" => bad("fix-english-key is keys like ctrl+alt+e, or off".into()),
+                    keys => s.fix_english_key = Some(keys.to_string()),
+                },
+                "point-key" => match value.trim() {
+                    "off" | "none" => s.point_key = None,
+                    "" => bad("point-key is keys like ctrl+alt+p, or off".into()),
+                    keys => s.point_key = Some(keys.to_string()),
+                },
+                "pick-key" => match value.trim() {
+                    "off" | "none" => s.pick_key = None,
+                    "" => bad("pick-key is keys like ctrl+alt+b, or off".into()),
+                    keys => s.pick_key = Some(keys.to_string()),
+                },
+                "quick-ask-key" => match value.trim() {
+                    "off" | "none" => s.quick_ask_key = None,
+                    "" => bad("quick-ask-key is keys like ctrl+alt+a, or off".into()),
+                    keys => s.quick_ask_key = Some(keys.to_string()),
+                },
+                "translate-key" => match value.trim() {
+                    "off" | "none" => s.translate_key = None,
+                    "" => bad("translate-key is keys like ctrl+alt+t, or off".into()),
+                    keys => s.translate_key = Some(keys.to_string()),
+                },
+                "summarize-key" => match value.trim() {
+                    "off" | "none" => s.summarize_key = None,
+                    "" => bad("summarize-key is keys like ctrl+alt+s, or off".into()),
+                    keys => s.summarize_key = Some(keys.to_string()),
+                },
+                "translate-languages" => {
+                    let codes: Vec<String> = value.split([',', ' ']).map(str::trim).filter(|c| !c.is_empty()).map(str::to_lowercase).collect();
+                    if codes.iter().all(|c| c.len() >= 2 && c.len() <= 8 && c.chars().all(|ch| ch.is_ascii_alphabetic() || ch == '-' || ch == '_')) {
+                        s.translate_languages = codes;
+                    } else {
+                        bad(format!("translate-languages is language codes like en, sv, not \"{value}\""));
+                    }
+                }
+                "local-model" => match crate::local_model::Choice::parse(value) {
+                    Ok(choice) => s.local_model = choice,
+                    Err(why) => bad(why),
+                },
+                "fix-english-model" => match crate::fix_english::Model::parse(value) {
+                    Some(model) => s.fix_english_model = model,
+                    None => bad(format!("fix-english-model is local, haiku or a .gguf model file, not \"{value}\"")),
                 },
                 "assistant-color" if value.trim() == "own" => s.assistant_color = None,
                 "assistant-color" => match hex_color(value) {
@@ -515,6 +633,70 @@ mod tests {
         let bad = Settings::parse("assistant-color = orange");
         assert_eq!(bad.assistant_color, None);
         assert_eq!(bad.problems.len(), 1);
+    }
+
+    #[test]
+    fn reads_how_a_benji_starts() {
+        assert_eq!(Settings::parse("").assistant_mode, crate::PermissionMode::Ask);
+        assert_eq!(Settings::parse("assistant-mode = auto").assistant_mode, crate::PermissionMode::Auto);
+        assert_eq!(Settings::parse_over("assistant-mode = yolo", "assistant-mode = edits").assistant_mode, crate::PermissionMode::AcceptEdits);
+        let bad = Settings::parse("assistant-mode = careful");
+        assert_eq!(bad.assistant_mode, crate::PermissionMode::Ask);
+        assert_eq!(bad.problems.len(), 1);
+    }
+
+    #[test]
+    fn reads_fix_my_englishs_keys() {
+        assert_eq!(Settings::parse("").fix_english_key.as_deref(), Some(DEFAULT_FIX_ENGLISH_KEY));
+        assert_eq!(Settings::parse("fix-english-key = cmd+shift+f12").fix_english_key.as_deref(), Some("cmd+shift+f12"));
+        assert_eq!(Settings::parse("fix-english-key = off").fix_english_key, None);
+        // Benji's file over Titan's.
+        assert_eq!(Settings::parse_over("fix-english-key = off", "fix-english-key = ctrl+alt+g").fix_english_key.as_deref(), Some("ctrl+alt+g"));
+        assert_eq!(Settings::parse("fix-english-key =").problems.len(), 1);
+    }
+
+    #[test]
+    fn reads_quick_asks_keys() {
+        assert_eq!(Settings::parse("").quick_ask_key.as_deref(), Some(DEFAULT_QUICK_ASK_KEY));
+        assert_eq!(Settings::parse("quick-ask-key = off").quick_ask_key, None);
+        assert_eq!(Settings::parse("").point_key.as_deref(), Some(DEFAULT_POINT_KEY));
+        assert_eq!(Settings::parse("point-key = off").point_key, None);
+        assert_eq!(Settings::parse("").pick_key.as_deref(), Some(DEFAULT_PICK_KEY));
+        assert_eq!(Settings::parse("pick-key = off").pick_key, None);
+        assert_eq!(Settings::parse("quick-ask-key = cmd+shift+space").quick_ask_key.as_deref(), Some("cmd+shift+space"));
+    }
+
+    #[test]
+    fn reads_summarizes_keys() {
+        assert_eq!(Settings::parse("").summarize_key.as_deref(), Some(DEFAULT_SUMMARIZE_KEY));
+        assert_eq!(Settings::parse("summarize-key = off").summarize_key, None);
+    }
+
+    #[test]
+    fn reads_translates_keys_and_languages() {
+        assert_eq!(Settings::parse("").translate_key.as_deref(), Some(DEFAULT_TRANSLATE_KEY));
+        assert_eq!(Settings::parse("translate-key = off").translate_key, None);
+        assert!(Settings::parse("").translate_languages.is_empty());
+        assert_eq!(Settings::parse("translate-languages = en, SV").translate_languages, ["en", "sv"]);
+        assert_eq!(Settings::parse("translate-languages = en pt-BR").translate_languages, ["en", "pt-br"]);
+        assert_eq!(Settings::parse("translate-languages = en, 4").problems.len(), 1);
+    }
+
+    #[test]
+    fn reads_the_local_model() {
+        use crate::local_model::{Choice, MEDIUM, SMALL};
+        assert_eq!(Settings::parse("").local_model, Choice::Size(&SMALL));
+        assert_eq!(Settings::parse("local-model = medium").local_model, Choice::Size(&MEDIUM));
+        assert_eq!(Settings::parse("local-model = http://10.0.0.2:11434/v1 m").problems.len(), 1);
+    }
+
+    #[test]
+    fn reads_fix_my_englishs_model() {
+        use crate::fix_english::Model;
+        assert_eq!(Settings::parse("").fix_english_model, Model::Local(None));
+        assert_eq!(Settings::parse("fix-english-model = haiku").fix_english_model, Model::Haiku);
+        assert_eq!(Settings::parse("fix-english-model = /m/q.gguf").fix_english_model, Model::Local(Some("/m/q.gguf".into())));
+        assert_eq!(Settings::parse("fix-english-model = gpt").problems.len(), 1);
     }
 
     #[test]

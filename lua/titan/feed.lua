@@ -14,6 +14,10 @@ local uv = vim.uv
 local ns = vim.api.nvim_create_namespace("titan_feed")
 local Pictures = require("titan.pictures")
 local Drop = require("titan.drop")
+local Markdown = require("titan.markdown")
+local Reader = require("titan.reader")
+-- The feed's own rows' colours.
+local paint_ns = vim.api.nvim_create_namespace("titan_paint")
 local attach_ns = vim.api.nvim_create_namespace("titan_attach")
 
 -- Each prompt buffer's feed, for a paste to find the feed it is for.
@@ -123,7 +127,8 @@ local function render_pictures(item, out)
 end
 
 -- Lines for one item; `open` shows a folded item whole. Second: where its
--- pictures are, for a tool result that has some.
+-- pictures are, for a tool result that has some. Third: which of its lines
+-- are Markdown, { from, to } (`to` not included); the others are Titan's.
 local function render(item, open)
   local k = item.kind
   if k == "user" then
@@ -136,11 +141,11 @@ local function render(item, open)
     if type(item.attachments) == "table" and #item.attachments > 0 then
       out[#out + 1] = "> 📎 " .. table.concat(item.attachments, " · ")
     end
-    return out
+    return out, nil, { 0, #out }
   elseif k == "assistant" then
     local out = { "" }
     vim.list_extend(out, split(item.text))
-    return out
+    return out, nil, { 0, #out }
   elseif k == "thinking" then
     local lines = split(item.text)
     if not open then
@@ -171,13 +176,15 @@ local function render(item, open)
       head = ("    ⎿ %d lines"):format(#lines)
     end
     local out = { head }
+    local md
     if open and text then
       out[#out + 1] = "```"
       vim.list_extend(out, lines)
       out[#out + 1] = "```"
+      md = { 1, #out }
     end
     -- Pictures show folded or not: they are what the result is for.
-    return out, render_pictures(item, out)
+    return out, render_pictures(item, out), md
   elseif is_question(item) then
     return render_questions(item)
   elseif k == "permission" then
@@ -216,7 +223,7 @@ function F.new(client, key, title, frame_ms)
   }, F)
   self.buf = vim.api.nvim_create_buf(true, true)
   pcall(vim.api.nvim_buf_set_name, self.buf, ("titan://%s/%s"):format(key, title or "session"))
-  vim.bo[self.buf].filetype = "markdown"
+  Markdown.setup_buf(self.buf)
   vim.bo[self.buf].bufhidden = "hide"
   vim.bo[self.buf].modifiable = false
   self.tail = vim.api.nvim_buf_set_extmark(self.buf, ns, 0, 0, { right_gravity = false })
@@ -293,6 +300,7 @@ function F:attach(paths)
       end)
     end
   end
+  self:winbar()
 end
 
 function F:request(op)
@@ -366,6 +374,9 @@ function F:keys()
   vim.keymap.set("n", "D", function()
     self:diff()
   end, { buffer = b, desc = "Titan: the change, side by side" })
+  vim.keymap.set("n", "R", function()
+    require("titan").read()
+  end, { buffer = b, desc = "Titan: read the reply in the reader" })
   -- Completion in the prompt: @ the folder's files, / the slash commands.
   vim.bo[p].omnifunc = "v:lua.require'titan.feed'.omnifunc"
   vim.bo[p].completeopt = "menuone,noinsert,noselect,fuzzy"
@@ -396,6 +407,74 @@ end
 
 -- Drawing ------------------------------------------------------------------
 
+-- The colour of line `i` of an item's block, one that is Titan's own.
+local function row_color(item, i, line)
+  local k = item.kind
+  if k == "thinking" then
+    return "TitanThinking"
+  elseif k == "tool_result" then
+    return (i == 1 and item.is_error) and "TitanError" or "TitanMuted"
+  elseif k == "permission" then
+    if item.status ~= "pending" then
+      return "TitanMuted"
+    end
+    if vim.startswith(line, "  ⚠") or vim.startswith(line, "  ?") then
+      return "TitanAsk"
+    end
+    if vim.startswith(line, "    a allow") or vim.startswith(line, "      a answer") then
+      return "TitanMuted"
+    end
+    return nil
+  elseif k == "blocked" then
+    return "TitanError"
+  elseif k == "trust" then
+    return "TitanAsk"
+  end
+  return "TitanMuted"
+end
+
+-- Colours a block's own rows, those of `lines` outside `md`, from `row`.
+function F:paint(row, item, lines, md)
+  for i, line in ipairs(lines) do
+    local inside = md and i - 1 >= md[1] and i - 1 < md[2]
+    local color = line ~= "" and not inside and row_color(item, i, line)
+    if color then
+      vim.api.nvim_buf_set_extmark(self.buf, paint_ns, row + i - 1, 0, { end_col = #line, hl_group = color })
+      if item.kind == "tool" and i == 1 and item.name then
+        local at = line:find(item.name, 1, true)
+        if at then
+          vim.api.nvim_buf_set_extmark(self.buf, paint_ns, row, at - 1, { end_col = at - 1 + #item.name, hl_group = "TitanTool", priority = 4097 })
+        end
+      end
+    end
+  end
+end
+
+-- Tells the parser which rows are Markdown: each block's, and the reply
+-- arriving. Blocks move only when one is added, redrawn or reset, so their
+-- rows are looked up again only then.
+function F:mark_markdown()
+  if self.md_dirty or not self.md_spans then
+    local spans = {}
+    for id, b in pairs(self.blocks) do
+      if b.md then
+        local r = self:row_of(id)
+        spans[#spans + 1] = { r + b.md[1], r + b.md[2] }
+      end
+    end
+    table.sort(spans, function(x, y)
+      return x[1] < y[1]
+    end)
+    self.md_spans, self.md_dirty = spans, false
+  end
+  local all = {}
+  for i, span in ipairs(self.md_spans) do
+    all[i] = span
+  end
+  all[#all + 1] = { self:tail_row(), vim.api.nvim_buf_line_count(self.buf) }
+  Markdown.regions(self.buf, all)
+end
+
 function F:set_lines(a, b, lines)
   vim.bo[self.buf].modifiable = true
   vim.api.nvim_buf_set_lines(self.buf, a, b, false, lines)
@@ -415,8 +494,11 @@ function F:append(items)
   local lines, starts = {}, {}
   for _, item in ipairs(items) do
     if item.parent == nil then -- a subagent's own items aren't the conversation's
-      local r, pics = render(item, false)
-      starts[#starts + 1] = { item = item, offset = #lines, n = #r, pics = pics }
+      if item.kind == "assistant" then
+        self.last_reply = item.text
+      end
+      local r, pics, md = render(item, false)
+      starts[#starts + 1] = { item = item, offset = #lines, n = #r, pics = pics, md = md, lines = r }
       vim.list_extend(lines, r)
     end
   end
@@ -426,21 +508,27 @@ function F:append(items)
   self:set_lines(at, at, lines)
   for _, s in ipairs(starts) do
     local mark = vim.api.nvim_buf_set_extmark(self.buf, ns, at + s.offset, 0, { right_gravity = false })
-    self.blocks[s.item.id] = { item = s.item, mark = mark, n = s.n, open = false, pics = s.pics }
+    self.blocks[s.item.id] = { item = s.item, mark = mark, n = s.n, open = false, pics = s.pics, md = s.md }
+    self:paint(at + s.offset, s.item, s.lines, s.md)
     if s.pics and #s.pics > 0 then
       self.pic_blocks[s.item.id] = true
     end
   end
   vim.api.nvim_buf_set_extmark(self.buf, ns, at + #lines, 0, { id = self.tail, right_gravity = false })
+  self.md_dirty = true
 end
 
 function F:redraw(id)
   local b = self.blocks[id]
   local row = self:row_of(id)
-  local lines, pics = render(b.item, b.open)
+  local lines, pics, md = render(b.item, b.open)
+  vim.api.nvim_buf_clear_namespace(self.buf, paint_ns, row, row + b.n)
   self:set_lines(row, row + b.n, lines)
   b.n = #lines
   b.pics = pics
+  b.md = md
+  self.md_dirty = true
+  self:paint(row, b.item, lines, md)
   self.pic_blocks[id] = (pics and #pics > 0) or nil
   vim.api.nvim_buf_set_extmark(self.buf, ns, row, 0, { id = b.mark, right_gravity = false })
 end
@@ -450,6 +538,9 @@ function F:update(items)
     local b = self.blocks[item.id]
     if b then
       b.item = item
+      if item.kind == "assistant" and item.parent == nil then
+        self.last_reply = item.text
+      end
       self:redraw(item.id)
     end
   end
@@ -457,9 +548,11 @@ end
 
 function F:reset(items)
   vim.api.nvim_buf_clear_namespace(self.buf, ns, 0, -1)
+  vim.api.nvim_buf_clear_namespace(self.buf, paint_ns, 0, -1)
   self:set_lines(0, -1, { "" })
   self.blocks = {}
   self.pic_blocks = {}
+  self.md_dirty = true
   self.tail = vim.api.nvim_buf_set_extmark(self.buf, ns, 0, 0, { right_gravity = false })
   self:append(items)
 end
@@ -600,6 +693,13 @@ function F:winbar()
   elseif working then
     bar = "Prompt · " .. working:gsub("%%", "%%%%") .. " · <M-CR> after this turn · <C-c> interrupt"
   end
+  -- Files attached to the next message: in the bar too, which never
+  -- scrolls away as the row above the prompt can.
+  if self.attached and #self.attached > 0 then
+    local names = vim.tbl_map(function(path) return vim.fn.fnamemodify(path, ":t") end, self.attached)
+    local files = ("📎 %s (<M-x> removes)"):format(table.concat(names, " · ")):gsub("%%", "%%%%")
+    bar = bar:gsub("^Prompt · ", function() return "Prompt · " .. files .. " · " end, 1)
+  end
   for _, win in ipairs(vim.fn.win_findbuf(self.prompt)) do
     set_bar(win, bar, needs_you)
   end
@@ -632,16 +732,20 @@ function F:flush()
     local t = m.type
     if t == "stream" then
       pending = (pending or "") .. m.text
+      self.live = (self.live or "") .. m.text
     else
       put_stream()
       if t == "reset" then
         self:reset(m.items)
+        -- A /clear, or the conversation loaded: the reader catches up.
+        self.reader_reset = true
       elseif t == "append" then
         self:append(m.items)
       elseif t == "update" then
         self:update(m.items)
       elseif t == "stream_set" then
         self:stream_set(m.text)
+        self.live = m.text
       elseif t == "status" then
         local was = self.status and self.status.title
         self.status = m.status
@@ -668,6 +772,19 @@ function F:flush()
     st.lag[#st.lag + 1] = now_ms() - oldest
   end
   st.messages = st.messages + #q
+  self:mark_markdown()
+  -- A new reply: in the reader, when it follows this session.
+  local View = require("titan.view")
+  if self.reader_reset or self.last_reply ~= self.reader_seen then
+    self.reader_reset = nil
+    self.reader_seen = self.last_reply
+    Reader.follow(self.key, self.last_reply)
+    -- A reply done, or a /clear: the session's mddog pane gets it whole.
+    self.live = nil
+    View.refresh(self.key)
+  elseif self.live then
+    View.live(self.key, self.live)
+  end
   self:winbar()
   self:follow_diff()
   self:jump_button()
@@ -849,6 +966,7 @@ function F:toggle()
   if b and (b.item.kind == "tool_result" or b.item.kind == "thinking") then
     b.open = not b.open
     self:redraw(id)
+    self:mark_markdown()
     vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
     self:place_pictures()
   end
@@ -917,7 +1035,7 @@ function F:answer_block(b, op)
         if answers then
           self:request({ op = "answer_question", request_id = id, answers = answers })
         end
-      end)
+      end, self.key)
     end
   elseif k == "permission" then
     self:request({ op = op, request_id = b.item.request_id })
@@ -934,6 +1052,23 @@ end
 -- Shows the change; if anything fails on the way (an autocmd of the
 -- person's config, say), the half-made tab goes and the error is said once,
 -- so a session that waits on an edit never leaves empty tabs behind.
+-- Whether the change's view is still open: its tab, or under neorex its
+-- panes (one tab page there, so the two sides open as panes beside the feed).
+local function diff_open(view)
+  if not view then
+    return false
+  end
+  if view.wins then
+    for _, w in ipairs(view.wins) do
+      if vim.api.nvim_win_is_valid(w) then
+        return true
+      end
+    end
+    return false
+  end
+  return vim.api.nvim_tabpage_is_valid(view.tab)
+end
+
 function F:diff(b)
   local before = {}
   for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
@@ -941,6 +1076,9 @@ function F:diff(b)
   end
   local ok, err = pcall(self.show_diff, self, b)
   if not ok then
+    if self.diff_view and self.diff_view.wins then
+      self:close_diff()
+    end
     self.diff_view = nil
     for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
       if not before[tab] and #vim.api.nvim_list_tabpages() > 1 then
@@ -959,7 +1097,14 @@ function F:show_diff(b)
     return vim.notify("Titan: no change here to show")
   end
   local view = self.diff_view
-  if view and view.block == b and vim.api.nvim_tabpage_is_valid(view.tab) then
+  if view and view.block == b and diff_open(view) then
+    if view.wins then
+      for _, w in ipairs(view.wins) do
+        if vim.api.nvim_win_is_valid(w) then
+          return vim.api.nvim_set_current_win(w)
+        end
+      end
+    end
     return vim.api.nvim_set_current_tabpage(view.tab)
   end
   self:close_diff()
@@ -982,8 +1127,15 @@ function F:show_diff(b)
   local waits = item.status == "pending"
   local keys = waits and "a allow · A always · d deny · q close" or "q close"
   local where = vim.fn.fnamemodify(item.path, ":~:."):gsub("%%", "%%%%")
-  vim.cmd("tabnew")
-  self.diff_view = { tab = vim.api.nvim_get_current_tabpage(), block = b }
+  local panes = require("titan").neorex()
+  if panes then
+    -- neorex: each window is a Rex pane, and there is one tab page.
+    vim.cmd("botright vnew")
+    self.diff_view = { wins = { vim.api.nvim_get_current_win() }, block = b }
+  else
+    vim.cmd("tabnew")
+    self.diff_view = { tab = vim.api.nvim_get_current_tabpage(), block = b }
+  end
   local function side(text, name)
     local buf = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(text, "\n", { plain = true }))
@@ -1009,6 +1161,9 @@ function F:show_diff(b)
   end
   side(before, "now")
   vim.cmd("rightbelow vsplit")
+  if panes then
+    table.insert(self.diff_view.wins, vim.api.nvim_get_current_win())
+  end
   side(after, "after")
 end
 
@@ -1016,7 +1171,13 @@ end
 function F:close_diff()
   local view = self.diff_view
   self.diff_view = nil
-  if view and vim.api.nvim_tabpage_is_valid(view.tab) and #vim.api.nvim_list_tabpages() > 1 then
+  if view and view.wins then
+    for _, w in ipairs(view.wins) do
+      if vim.api.nvim_win_is_valid(w) and #vim.api.nvim_list_wins() > 1 then
+        pcall(vim.api.nvim_win_close, w, true)
+      end
+    end
+  elseif view and vim.api.nvim_tabpage_is_valid(view.tab) and #vim.api.nvim_list_tabpages() > 1 then
     vim.cmd("tabclose " .. vim.api.nvim_tabpage_get_number(view.tab))
   end
 end
@@ -1116,6 +1277,9 @@ function F:focus_prompt()
   for _, win in ipairs(vim.fn.win_findbuf(self.prompt)) do
     vim.api.nvim_set_current_win(win)
     vim.cmd("startinsert!")
+    if vim.g.neorex then
+      self:keep_prompt_focus(win)
+    end
     return
   end
   -- Its prompt's window is gone (closed by hand, or the feed came back in a
@@ -1123,6 +1287,31 @@ function F:focus_prompt()
   if vim.api.nvim_buf_is_valid(self.prompt) and vim.api.nvim_buf_is_valid(self.buf) then
     self:show()
   end
+end
+
+-- Under neorex, Rex gives focus back to the pane a palette was opened
+-- from once it closes, after the prompt was focused: the feed's pane, when
+-- :Titan was run there. A move to this feed within a second of focusing
+-- the prompt goes back to it.
+function F:keep_prompt_focus(win)
+  local deadline = vim.uv.now() + 1000
+  vim.api.nvim_create_autocmd("WinEnter", {
+    group = vim.api.nvim_create_augroup("titan_keep_prompt", { clear = true }),
+    callback = function()
+      if vim.uv.now() > deadline or not vim.api.nvim_win_is_valid(win) then
+        return true
+      end
+      if vim.api.nvim_get_current_buf() == self.buf then
+        vim.schedule(function()
+          if vim.api.nvim_win_is_valid(win) then
+            vim.api.nvim_set_current_win(win)
+            vim.cmd("startinsert!")
+          end
+        end)
+        return true
+      end
+    end,
+  })
 end
 
 -- The window in this tab showing a buffer marked `var` (a feed or a prompt).
@@ -1194,12 +1383,22 @@ end
 
 -- Shows the feed with its prompt under it. Switching sessions reuses the
 -- feed and prompt windows already in this tab; else the feed takes the
--- current window.
-function F:show()
+-- current window. `opts.here`: the current window, a place made for it
+-- (:tab Titan under neorex, :vert Titan), with a prompt of its own, and
+-- the sessions already in view left as they are.
+function F:show(opts)
+  local alone = opts and opts.here
   local here = vim.api.nvim_get_current_win()
-  local win = vim.b[vim.api.nvim_win_get_buf(here)].titan_feed and here or window_with("titan_feed") or here
-  if vim.b[vim.api.nvim_win_get_buf(win)].titan_prompt then
+  local win = alone and here or vim.b[vim.api.nvim_win_get_buf(here)].titan_feed and here or window_with("titan_feed") or here
+  if not alone and vim.b[vim.api.nvim_win_get_buf(win)].titan_prompt then
     win = window_with("titan_feed") or win
+  end
+  -- No feed window, only a prompt's (under neorex the feed's place is a
+  -- mddog pane): the feed gets a window above it, so the prompt keeps its own.
+  if not alone and vim.b[vim.api.nvim_win_get_buf(win)].titan_prompt then
+    vim.api.nvim_set_current_win(win)
+    vim.cmd("aboveleft split")
+    win = vim.api.nvim_get_current_win()
   end
   local was = vim.api.nvim_win_get_buf(win)
   if vim.b[was].titan_owner and vim.b[was].titan_owner ~= self.key then
@@ -1207,37 +1406,57 @@ function F:show()
     parked[vim.b[was].titan_owner] = parked[vim.b[was].titan_owner] or {}
     table.insert(parked[vim.b[was].titan_owner], { buf = was, vertical = true, size = math.floor(vim.o.columns / 2) })
   end
-  park_others(self.key, win)
+  if not alone then
+    park_others(self.key, win)
+  end
   vim.api.nvim_set_current_win(win)
   vim.api.nvim_win_set_buf(win, self.buf)
+  -- Another session in view: the reader shows its latest reply.
+  if Reader.current ~= self.key then
+    Reader.current = self.key
+    Reader.follow(self.key, self.last_reply)
+  end
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
   vim.wo[win].conceallevel = 2
+  -- Titan's style keeps Markdown drawn on the cursor's row too; a plugin
+  -- that draws the feed decides that itself.
+  vim.wo[win].concealcursor = Markdown.plugin_draws(self.buf) and "" or "nc"
   vim.wo[win].number = false
   vim.wo[win].relativenumber = false
   vim.wo[win].signcolumn = "no"
   -- The feed takes what room there is (its window may have held a prompt).
   vim.api.nvim_set_option_value("winfixheight", false, { scope = "local", win = win })
   vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(self.buf), 0 })
-  local pwin = window_with("titan_prompt")
+  local pwin = not alone and window_with("titan_prompt") or nil
   if pwin and pwin ~= win then
     vim.api.nvim_win_set_buf(pwin, self.prompt)
     fix_height(pwin)
   else
     vim.cmd("belowright " .. PROMPT_HEIGHT .. "split")
-    vim.api.nvim_win_set_buf(0, self.prompt)
-    fix_height(0)
-    vim.wo.winbar = PROMPT_BAR
-    vim.wo.number = false
-    vim.wo.relativenumber = false
-    vim.wo.signcolumn = "no"
+    pwin = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(pwin, self.prompt)
+    fix_height(pwin)
     vim.api.nvim_set_current_win(win)
+  end
+  -- A prompt window this Neovim hasn't set up (a new one, or one :restart
+  -- or a session file brought back at whatever size): its height and
+  -- looks. One set up before keeps the height it was given.
+  if not vim.w[pwin].titan_prompt_set then
+    vim.w[pwin].titan_prompt_set = true
+    vim.api.nvim_win_set_height(pwin, PROMPT_HEIGHT)
+    vim.wo[pwin].winbar = PROMPT_BAR
+    vim.wo[pwin].number = false
+    vim.wo[pwin].relativenumber = false
+    vim.wo[pwin].signcolumn = "no"
   end
   unpark(self.key, win)
   self:winbar()
   self:load_completions()
   self:request({ op = "seen" })
   self:focus_prompt()
+  -- Under neorex: its conversation in mddog, in the feed's place.
+  require("titan.view").attach(self)
 end
 
 return F

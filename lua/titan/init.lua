@@ -17,8 +17,10 @@
 --   :Titan stats         how late the feed in view draws
 --   :Titan spaces        the Spaces: open one's session, or its board
 --   :Titan space         a new Space: name, goal, project folder
+--   :Titan space delete  a Space no longer used, out of the list
 --   :Titan board         where the work stands in the Space in view
 --   :Titan browse [url]  opens url (or the one under the cursor) in your browser
+--   :Titan tools         mddog's reader and neorex, pinned: installs them, says where
 --   :Titan restart       ends titand and starts the build on disk; sessions keep running
 --
 -- require("titan").statusline() gives "⚑ 2 · ● 1 · … 3" (need you · have
@@ -34,8 +36,12 @@ local Feed = require("titan.feed")
 -- titand's sources too, which `:Titan build` builds there.
 local ROOT = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
 
+-- How :Titan build builds titand: in this plugin's own folder, as
+-- published; nil when there's nothing to build from.
 local function buildable()
-  return vim.fn.filereadable(ROOT .. "/Cargo.toml") == 1 and vim.fn.isdirectory(ROOT .. "/crates/titand") == 1
+  if vim.fn.filereadable(ROOT .. "/Cargo.toml") == 1 and vim.fn.isdirectory(ROOT .. "/crates/titand") == 1 then
+    return { cwd = ROOT, cmd = { "cargo", "build", "--release" } }
+  end
 end
 
 -- titand as built in this plugin's own folder (`:Titan build`, or a plugin
@@ -66,9 +72,36 @@ M.config = {
   -- the feed this many rows tall: Neovim 0.13 in a terminal that shows
   -- pictures (kitty, Ghostty, Rex). false: only a row saying where it is.
   pictures = 12,
+  -- The feed's Markdown drawn by Titan when no Markdown plugin draws it
+  -- (render-markdown.nvim draws it when loaded): headings, code, bullets,
+  -- quotes and rules. false: only Neovim's own highlighting.
+  markdown = true,
+  -- R in the feed (:Titan read): the reply, or the whole conversation, in
+  -- this reader beside Neovim (tmux, Rex, kitty or WezTerm). mddog's `mdd`
+  -- draws real heading sizes, tables, diagrams and math. false: none.
+  reader = "mdd",
+  -- The reader shows the whole conversation, since the last /clear, and
+  -- keeps it whole as replies come; false: R on a reply shows that reply,
+  -- and the reader follows one reply at a time. nil: whole under neorex
+  -- (Rex panes), one reply elsewhere.
+  reader_whole = nil,
+  -- Under neorex (https://github.com/alexrlocke/neorex), Neovim's windows
+  -- are Rex panes and it has one tab page: a change Claude asks to make
+  -- opens in panes beside the feed instead of a tab (so do :tab Titan and
+  -- :Titan share), and session lists show
+  -- each row's folder and state in Rex's palette. Pictures aren't drawn
+  -- under neorex, whatever this says. Only when neorex runs
+  -- this Neovim (vim.g.neorex); in kitty, or Neovim alone in Rex, nothing
+  -- changes. false: never.
+  neorex = true,
+  -- mddog's reader (mdd) and neorex, at the versions titan.nvim pins,
+  -- downloaded into stdpath("data")/titan/tools when missing (at startup,
+  -- or :Titan tools, which also says where they are). The reader uses this mdd
+  -- before one on the PATH. false: never downloaded; the PATH's are used.
+  tools = true,
   -- Files dropped on the prompt are attached to the next message, not typed
   -- as paths: a picture as one Claude sees, the rest for it to read. They
-  -- show above the prompt; <M-x> removes them. false: pasted as text.
+  -- show above the prompt and in its bar; <M-x> removes them. false: pasted as text.
   drops = true,
   -- What :Titan and :Titan spaces add to vim.ui.select's options, to open
   -- their lists as your picker should. nil: with Snacks, your own picker
@@ -338,6 +371,12 @@ function M.connect(tries)
   end)
 end
 
+-- Whether neorex runs this Neovim (its windows are Rex panes), and the
+-- neorex settings are on.
+function M.neorex()
+  return M.config.neorex ~= false and vim.g.neorex == true
+end
+
 -- vim.ui.select's options for a list of sessions or Spaces: `lists`, else
 -- for Snacks, its own picker layout without a preview, every row of it.
 local function list_opts(opts)
@@ -356,7 +395,8 @@ end
 -- update, then :Titan restart. `done` runs once it's built.
 local building
 function M.build(done)
-  if not buildable() then
+  local how = buildable()
+  if not how then
     return vim.notify("Titan: this copy of the plugin has no titand sources to build", vim.log.levels.ERROR)
   end
   if vim.fn.executable("cargo") == 0 then
@@ -378,8 +418,9 @@ function M.build(done)
     end
     return shown
   end
-  if not progress("running", "building (cargo build --release); the first build takes a few minutes…") then
-    vim.notify("Titan: building titand (cargo build --release); the first build takes a few minutes…")
+  local said_how = ("building (%s); the first build takes a few minutes…"):format(table.concat(how.cmd, " "))
+  if not progress("running", said_how) then
+    vim.notify("Titan: titand " .. said_how)
   end
   local said, partial = {}, ""
   local function heard(_, data)
@@ -396,7 +437,7 @@ function M.build(done)
       end
     end
   end
-  vim.system({ "cargo", "build", "--release" }, { cwd = ROOT, text = true, stderr = heard }, function(r)
+  vim.system(how.cmd, { cwd = how.cwd, text = true, stderr = heard }, function(r)
     vim.schedule(function()
       local waiting = building
       building = nil
@@ -419,6 +460,29 @@ function M.build(done)
         end
       end
     end)
+  end)
+end
+
+-- mddog's reader and neorex at their pinned versions (tools.lua), each
+-- downloaded unless it's there. `say`: tell what's installed, even when
+-- nothing changed; else only a download or a failure is told.
+function M.tools(say)
+  local Tools = require("titan.tools")
+  if M.config.tools == false then
+    return vim.notify("Titan: tools = false: titan.nvim downloads nothing; the PATH's mdd and neorex are used")
+  end
+  local missing = vim.tbl_filter(function(name) return not Tools.current(name) end, vim.tbl_keys(Tools.pins))
+  if #missing > 0 then
+    table.sort(missing)
+    vim.notify("Titan: downloading " .. table.concat(missing, " and ") .. "…")
+  end
+  Tools.install(function(errors)
+    if #errors > 0 then
+      return vim.notify("Titan: " .. table.concat(errors, "\n"), vim.log.levels.WARN)
+    end
+    if say or #missing > 0 then
+      vim.notify("Titan:\n" .. Tools.describe())
+    end
   end)
 end
 
@@ -484,7 +548,9 @@ end
 
 -- Opens session `key`'s feed in the current window. `cwd`: the session's
 -- folder, when the list doesn't have the session yet.
-function M.open(key, cwd)
+-- `opts.here`: in the current window, a place made for it; a session
+-- already in view is gone to instead.
+function M.open(key, cwd, opts)
   local feed = C.feeds[key]
   local s = by_key(key)
   if not feed then
@@ -493,7 +559,12 @@ function M.open(key, cwd)
     C:request({ op = "open", session = key })
   end
   feed.cwd = (s and s.cwd) or cwd or feed.cwd
-  feed:show()
+  local shown = vim.fn.win_findbuf(feed.buf)
+  if opts and opts.here and #shown > 0 then
+    vim.api.nvim_set_current_win(shown[1])
+    return feed:focus_prompt()
+  end
+  feed:show(opts)
   follow(feed, s and s.cwd or cwd)
 end
 
@@ -567,15 +638,37 @@ local function label(s)
   return ("%s %s%s  ·  %s  ·  %s"):format(mark, indent, s.title or s.key, state, where)
 end
 
-function M.pick()
+-- `done()` runs once a session is opened from the list, or it is closed;
+-- `how` goes to M.open.
+function M.pick(done, how)
+  done = done or function() end
   local list = ranked()
   if #list == 0 then
-    return vim.notify("Titan: no sessions yet. :Titan new starts one.")
+    vim.notify("Titan: no sessions yet. :Titan new starts one.")
+    return done()
   end
-  vim.ui.select(list, list_opts({ prompt = "Titan sessions", format_item = label }), function(s)
+  local opts = list_opts({ prompt = "Titan sessions", format_item = label })
+  if M.neorex() then
+    -- Rex's palette: the title on top, the folder under it, the state at
+    -- the far end. Other pickers ignore it.
+    opts.rex = {
+      title = function(s)
+        local mark = s.needs_you and "⚑ " or s.unseen and "● " or ""
+        return mark .. string.rep("  ", s.depth or 0) .. ((s.depth or 0) > 0 and "↳ " or "") .. (s.title or s.key)
+      end,
+      subtitle = function(s)
+        return s.cwd and vim.fn.fnamemodify(s.cwd, ":~") or nil
+      end,
+      detail = function(s)
+        return s.needs_you and "needs you" or s.state
+      end,
+    }
+  end
+  vim.ui.select(list, opts, function(s)
     if s then
-      M.open(s.key)
+      M.open(s.key, nil, how)
     end
+    done()
   end)
 end
 
@@ -654,7 +747,8 @@ function M.export(how)
       vim.fn.setreg("+", m.text)
       return vim.notify("Titan: copied the conversation")
     end
-    vim.cmd("tabnew")
+    -- In a tab of its own; under neorex (one tab page) a pane beside.
+    vim.cmd(M.neorex() and "botright vnew" or "tabnew")
     local buf = vim.api.nvim_get_current_buf()
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(m.text, "\n", { plain = true }))
     vim.bo[buf].filetype = "markdown"
@@ -668,6 +762,49 @@ function M.export(how)
       vim.notify("Titan: :w to save it")
     end
   end)
+end
+
+-- The whole conversation of session `key`, as Markdown, to `done(text)`.
+-- With its pictures as images: attached, handed back by a tool, or a path
+-- typed in a message.
+local function whole_conversation(key, done)
+  C:request({ op = "export", session = key, pictures = true }, function(m)
+    if m.type ~= "export" then
+      return vim.notify("Titan: " .. (m.error or "couldn't export"), vim.log.levels.ERROR)
+    end
+    done(require("titan.reader").typed_pictures(m.text))
+  end)
+end
+
+-- Whether the reader keeps the whole conversation: `reader_whole`, else
+-- under neorex.
+local function reader_whole()
+  local w = M.config.reader_whole
+  if w == nil then
+    return vim.g.neorex == true
+  end
+  return w == true
+end
+
+-- The reply under the cursor in the feed, else the whole conversation, in
+-- the reader beside Neovim (reader.lua); with reader_whole, always the
+-- whole conversation.
+function M.read()
+  local feed = current_feed()
+  if not feed then
+    return vim.notify("Titan: no session in view")
+  end
+  local Reader = require("titan.reader")
+  Reader.whole = reader_whole()
+  Reader.fetch = whole_conversation
+  Reader.current = feed.key
+  if not Reader.whole and vim.api.nvim_get_current_buf() == feed.buf then
+    local b = feed:block_at_cursor()
+    if b and b.item.kind == "assistant" and vim.trim(b.item.text or "") ~= "" then
+      return Reader.show(b.item.text)
+    end
+  end
+  whole_conversation(feed.key, Reader.show)
 end
 
 -- A new session carrying on from a shared copy: its first message in the
@@ -836,6 +973,46 @@ function M.spaces(then_board)
   end)
 end
 
+-- A Space no longer used, out of the list after you say so: just the
+-- entry, or its worktree too (its session ends, what isn't committed there
+-- is lost, its branch keeps its commits). `id` nil: picked from the list.
+function M.delete_space(id)
+  local function delete(sp)
+    local choices = { { key = "keep", label = "Delete the Space, keep its worktree and session" } }
+    if sp.checkout and not sp.gone then
+      table.insert(choices, {
+        key = "tree",
+        label = ("Delete the Space and its worktree %s (its session ends, uncommitted changes are lost, %s keeps its commits)"):format(sp.checkout, sp.branch or "its branch"),
+      })
+    end
+    table.insert(choices, { key = "no", label = "Don't delete" })
+    M.config.ask(("Titan · Delete Space %s?"):format(sp.name), choices, function(choice)
+      if not choice or choice.key == "no" then
+        return
+      end
+      C:request({ op = "delete_space", space = sp.id, worktree = choice.key == "tree" }, function(m)
+        if m.type == "deleted" then
+          vim.notify(("Titan: Space %s deleted"):format(sp.name))
+        else
+          vim.notify("Titan: " .. (m.error or "couldn't delete the Space"), vim.log.levels.ERROR)
+        end
+      end)
+    end)
+  end
+  if id then
+    local sp = space_by(id)
+    return sp and delete(sp) or vim.notify("Titan: no such Space", vim.log.levels.ERROR)
+  end
+  if #C.spaces == 0 then
+    return vim.notify("Titan: no Spaces yet.")
+  end
+  vim.ui.select(C.spaces, list_opts({ prompt = "Titan · Delete which Space?", format_item = space_label }), function(sp)
+    if sp then
+      delete(sp)
+    end
+  end)
+end
+
 -- A new Space: its worktree of the project on space/<name>, and its agent,
 -- briefed, there.
 function M.new_space()
@@ -939,7 +1116,7 @@ local function inbox_act(how)
         C:request({ op = "answer_question", session = s, request_id = it.request_id, answers = answers })
         vim.defer_fn(M.inbox_refresh, 150)
       end
-    end)
+    end, s)
   elseif it.word == "question" and how == "deny" then
     C:request({ op = "deny", session = s, request_id = it.request_id })
   elseif it.word == "question" and type(how) == "number" and it.options and it.options[how] then
@@ -1301,9 +1478,17 @@ end
 function M.setup(opts)
   M.config = vim.tbl_extend("force", M.config, opts or {})
   Feed.drops = M.config.drops ~= false
+  require("titan.markdown").style = M.config.markdown ~= false
+  require("titan.reader").cmd = M.config.reader or false
+  require("titan.reader").fetch = whole_conversation
+  require("titan.view").fetch = whole_conversation
   local rows = M.config.pictures
   require("titan.pictures").rows = (rows == true and 12) or (type(rows) == "number" and rows > 0 and rows) or false
+  if M.config.tools ~= false then
+    vim.schedule(function() M.tools(false) end)
+  end
   local subs = {
+    tools = function() M.tools(true) end,
     new = M.new,
     next = M.next,
     ["end"] = M.end_session,
@@ -1312,6 +1497,7 @@ function M.setup(opts)
     copy = function() M.export("copy") end,
     share = function() M.export("share") end,
     continue = M.continue_shared,
+    read = M.read,
     model = function(v) M.set("model", v) end,
     effort = function(v) M.set("effort", v) end,
     rename = function(v) M.rename(v) end,
@@ -1326,7 +1512,13 @@ function M.setup(opts)
     spaces = function()
       M.spaces()
     end,
-    space = M.new_space,
+    space = function(v)
+      if v == "delete" then
+        M.delete_space()
+      else
+        M.new_space()
+      end
+    end,
     board = M.board,
     browse = function(url)
       url = url ~= "" and url or vim.fn.expand("<cfile>")
@@ -1341,8 +1533,10 @@ function M.setup(opts)
   }
   vim.api.nvim_create_user_command("Titan", function(o)
     -- :tab Titan, :vert Titan, :split Titan: a place of its own first.
+    local before = vim.api.nvim_get_current_win()
     if o.smods.tab ~= -1 then
-      vim.cmd("tabnew")
+      -- Under neorex (one tab page) a pane beside instead of a tab.
+      vim.cmd(M.neorex() and "botright vnew" or "tabnew")
     elseif o.smods.vertical then
       vim.cmd("vsplit")
     elseif o.smods.horizontal or o.smods.split ~= "" then
@@ -1350,7 +1544,22 @@ function M.setup(opts)
     end
     local sub, rest = o.args:match("^(%S*)%s*(.*)$")
     if sub == "" then
-      return M.pick()
+      -- The place made for it goes again when nothing came to it: the
+      -- list closed, or the session picked was already open elsewhere.
+      local made = vim.api.nvim_get_current_win()
+      local empty = made ~= before and vim.api.nvim_win_get_buf(made) or nil
+      return M.pick(function()
+        vim.schedule(function()
+          if empty and vim.api.nvim_win_is_valid(made) and vim.api.nvim_win_get_buf(made) == empty
+            and vim.api.nvim_buf_get_name(empty) == "" and not vim.bo[empty].modified
+            and #vim.api.nvim_list_wins() > 1 then
+            pcall(vim.api.nvim_win_close, made, false)
+            if #vim.fn.win_findbuf(empty) == 0 then
+              pcall(vim.api.nvim_buf_delete, empty, {})
+            end
+          end
+        end)
+      end, { here = made ~= before })
     end
     local f = subs[sub]
     if not f then
@@ -1364,6 +1573,10 @@ function M.setup(opts)
         return vim.fn.getcompletion(lead, "dir")
       elseif line:match("^%S+%s+continue%s") then
         return vim.fn.getcompletion(lead, "file")
+      elseif line:match("^%S+%s+space%s") then
+        return vim.tbl_filter(function(s)
+          return s:find(lead, 1, true) == 1
+        end, { "delete" })
       end
       return vim.tbl_filter(function(s)
         return s:find(lead, 1, true) == 1

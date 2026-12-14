@@ -21,6 +21,12 @@ pub fn markdown(items: &[FeedItem], title: Option<&str>, folder: Option<&str>, i
     mentions::markdown(items, title, folder, id)
 }
 
+/// As `markdown`, with the pictures in it as images (`mentions::markdown_with`):
+/// for a reader on this Mac.
+pub fn markdown_with_pictures(items: &[FeedItem], title: Option<&str>, folder: Option<&str>, id: Option<&str>) -> String {
+    mentions::markdown_with(items, title, folder, id, true)
+}
+
 /// A conversation cleaned to share, and how many things were hidden in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shared {

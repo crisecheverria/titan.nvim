@@ -2,21 +2,26 @@
 //! live on disk. Titan builds on it too; what is Titan's alone stays in
 //! titan-core (docs/benji-open-source.md).
 
+pub mod brain;
 pub mod compact_ahead;
 pub mod document_tool;
 pub mod executable;
 pub mod feed;
+pub mod fix_english;
 pub mod hooks;
 pub mod home;
 pub mod keep_awake;
+pub mod local_model;
 pub mod paths;
 pub mod process;
 pub mod profile;
+pub mod quick_ask;
 pub mod rate_limits;
 pub mod redaction;
 pub mod reminder_tool;
 pub mod session;
 pub mod slash;
+pub mod summary;
 pub mod taint;
 pub mod terminal_tool;
 

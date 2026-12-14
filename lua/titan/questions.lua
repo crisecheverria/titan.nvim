@@ -92,10 +92,37 @@ local function several(q, done)
   again()
 end
 
+-- `questions` in full, as Markdown: each one with every option and its
+-- whole description. Under neorex it's shown in the session's mddog pane
+-- while they're asked, since Rex's palette cuts long lines.
+function Q.markdown(questions)
+  local out = { "## Claude asks" }
+  for _, q in ipairs(questions) do
+    local head = (q.header or "") ~= "" and ("**" .. q.header .. "** · ") or ""
+    out[#out + 1] = head .. (q.question or "") .. (q.multi and " *(pick any)*" or "")
+    for i, o in ipairs(q.options or {}) do
+      local about = (o.description or "") ~= "" and ("\n   " .. o.description:gsub("\n", "\n   ")) or ""
+      out[#out + 1] = ("%d. **%s**%s"):format(i, o.label or "", about)
+    end
+  end
+  out[#out + 1] = "*Answer in the list, or " .. OTHER .. " to write your own.*"
+  return table.concat(out, "\n\n") .. "\n"
+end
+
 -- Asks each of `questions` in turn. done(answers): each question's text to
 -- what was picked (several joined with ", ") or written; nil when the
--- person left one unanswered.
-function Q.ask(questions, done)
+-- person left one unanswered. `key`: the session asking; under neorex its
+-- pane shows the questions in full meanwhile.
+function Q.ask(questions, done, key)
+  local View = key and require("titan.view")
+  if View and View.on() then
+    View.question(key, Q.markdown(questions))
+    local finish = done
+    done = function(answers)
+      View.question(key, nil)
+      finish(answers)
+    end
+  end
   local answers, at = {}, 0
   local function next()
     at = at + 1

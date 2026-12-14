@@ -14,8 +14,9 @@ use crate::host::Host;
 impl Host {
     /// The session's whole conversation (its transcript when Claude kept
     /// one, else what the feed holds), as Markdown; `shared`: cleaned to
-    /// give someone else. Made off the main loop, answered on `reply`.
-    pub fn export(&self, key: &str, shared: bool, reply: Sender<Value>) {
+    /// give someone else; `pictures`: with its pictures as images, for a
+    /// reader here. Made off the main loop, answered on `reply`.
+    pub fn export(&self, key: &str, shared: bool, pictures: bool, reply: Sender<Value>) {
         let Some(h) = self.sessions.iter().find(|h| h.key == key) else {
             let _ = reply.send(json!({ "type": "error", "error": "There is no such session." }));
             return;
@@ -32,7 +33,12 @@ impl Host {
                 let made = export::shared(&items, Some(&title), folder.as_deref(), &user);
                 json!({ "type": "export", "shared": true, "title": title, "text": made.text, "hidden": made.hidden })
             } else {
-                json!({ "type": "export", "shared": false, "title": title, "folder": folder, "text": export::markdown(&items, Some(&title), folder.as_deref(), id.as_deref()) })
+                let text = if pictures {
+                    export::markdown_with_pictures(&items, Some(&title), folder.as_deref(), id.as_deref())
+                } else {
+                    export::markdown(&items, Some(&title), folder.as_deref(), id.as_deref())
+                };
+                json!({ "type": "export", "shared": false, "title": title, "folder": folder, "text": text })
             };
             let _ = reply.send(v);
         });

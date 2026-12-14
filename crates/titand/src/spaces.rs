@@ -271,6 +271,23 @@ impl Host {
         Ok(key)
     }
 
+    /// Space `id` no longer listed. Its session stays open, no longer a
+    /// Space's. With `worktree`, its checkout goes too, with what wasn't
+    /// committed there, and its session first, since it works in it; its
+    /// branch keeps every commit.
+    pub fn delete_space(&mut self, id: &str, worktree: bool) -> Result<(), String> {
+        let space = self.spaces.space(id).ok_or("There is no such Space.")?.clone();
+        if worktree && let Some(tree) = space.worktree.as_ref().filter(|t| t.exists()) {
+            if let Some(agent) = &space.agent {
+                self.end_session(agent);
+            }
+            tree.remove(true).map_err(|e| format!("The worktree is still there: {e}"))?;
+        }
+        self.spaces.spaces.retain(|s| s.id != id);
+        self.save_spaces();
+        Ok(())
+    }
+
     /// The conversation a Space's session is on, kept for when it is
     /// opened again.
     pub(crate) fn note_space_conversations(&mut self) {

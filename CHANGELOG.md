@@ -11,7 +11,18 @@
 - On Neovim 0.13, streamed replies go into the feed as text, without splitting them into lines first.
 - `:Titan build` shows which crate it compiles in a progress message (Neovim 0.12+).
 - Pictures a tool hands back (a screenshot, a PNG Claude reads) show in the feed under their row, on Neovim 0.13 in a terminal that draws pictures (kitty, Ghostty, Rex); elsewhere a row says where the file is. `gf` opens one; `pictures = false` turns them off.
-- Files dropped on the prompt are attached to the next message, not typed as paths: a picture as one Claude sees, the rest as paths it reads. They show above the prompt; `<M-x>` removes them (`drops = false`: pasted as text).
+- Files dropped on the prompt are attached to the next message, not typed as paths: a picture as one Claude sees, the rest as paths it reads. They show above the prompt and in its bar; `<M-x>` removes them (`drops = false`: pasted as text).
+- `:Titan space delete` takes a Space no longer used out of the list, with its worktree if you choose.
+- The feed's filetype is `titan`: only messages, replies and an open tool result are read as Markdown, each block on its own, so the feed's own rows are never drawn as a list, a quote or a code block, and a long feed parses only what is on screen. They have colours of their own (`TitanTool`, `TitanMuted`, `TitanThinking`, `TitanAsk`, `TitanError`).
+- render-markdown.nvim draws the feed when it is loaded; without it, titan.nvim draws headings, code, bullets, quotes and rules itself (`markdown = false`: only Neovim's highlighting).
+- `R` in the feed (`:Titan read` for the whole conversation) opens the reply in mddog's Markdown reader beside Neovim (tmux, Rex, kitty, WezTerm, Ghostty, iTerm2), with real heading sizes, tables, diagrams and math. One reader serves every session; once open it follows the session in view, each new reply and each switch, and it closes when Neovim quits. `reader = false` turns it off.
+- In kitty, `R` opens the reader even when a reader pane was saved from Rex or tmux: only a pane of the terminal Neovim is in counts. kitty finds its reader again and closes it when Neovim quits, as tmux, Ghostty and iTerm2 do.
+- Under neorex (Neovim whose windows are Rex panes; `neorex = false` turns this off): a session's pane shows its conversation in mddog instead of the feed, the whole of it since the last `/clear`, with the reply being written added as it comes, and kept at its end unless you scroll up; the prompt stays a Neovim pane under it, 15% of its height when Rex's Autobalance Splits is off. A change Claude asks to make opens in two panes instead of a tab, as do `:tab Titan` and `:Titan share`; session lists show each one's folder and state in Rex's palette; pictures aren't asked for or drawn.
+- `reader_whole`: the reader shows the whole conversation and keeps it whole as replies come (on by default under neorex).
+- titan.nvim keeps its own mddog reader and neorex, at pinned versions built from forks of theirs, downloaded and checked when missing; `:Titan tools` says where they are, `tools = false` uses the PATH's. The README shows a shell `nvim` that starts neorex in Rex.
+- Under neorex, a question Claude asks shows in full in the session's mddog pane while Rex's palette asks it.
+- The whole conversation in mddog shows its pictures: those attached to a message, those a tool hands back, and picture paths typed in a message.
+- `:tab Titan`, `:vert Titan` and `:split Titan` open the session picked in the new place, leaving the one in view; closing the list leaves no empty tab or window.
 - `:Titan` and `:Titan spaces` open with Snacks' own picker layout, the whole of it, not its small one for choices; `lists` sets what they add to `vim.ui.select`.
 
 ## 0.1.0
