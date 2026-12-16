@@ -13,6 +13,46 @@ use std::time::{Duration, Instant};
 use crate::executable;
 use crate::home::ClaudeHome;
 
+/// How the fix should read (`fix-english-tone`): as the person wrote it
+/// (the default), a little more formal, or shorter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Keep,
+    Formal,
+    Shorter,
+}
+
+impl Tone {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "keep" | "mine" => Some(Tone::Keep),
+            "formal" => Some(Tone::Formal),
+            "shorter" | "short" => Some(Tone::Shorter),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tone::Keep => "keep",
+            Tone::Formal => "formal",
+            Tone::Shorter => "shorter",
+        }
+    }
+
+    /// Added to the instructions; nothing for the writer's own tone.
+    fn rule(self) -> &'static str {
+        match self {
+            Tone::Keep => "",
+            Tone::Formal => " This writer asked for it a little more formal and polished, as for a manager or a client: \
+that overrides keeping the register, but keep the meaning and every point, and add nothing new.",
+            Tone::Shorter => " This writer asked for it shorter: cut filler, repeated words and long-winded phrasing, \
+but keep every point and the tone; that overrides keeping about the same length.",
+        }
+    }
+}
+
 /// Which model fixes the text (`fix-english-model`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Model {
@@ -87,13 +127,20 @@ pub fn prompt(text: &str) -> String {
 /// `claude`'s arguments for one correction: no tools, no MCP servers, no
 /// skills, one turn, nothing saved.
 pub fn arguments(text: &str) -> Vec<String> {
+    arguments_with(text, Tone::Keep)
+}
+
+/// The same, in `tone`.
+pub fn arguments_with(text: &str, tone: Tone) -> Vec<String> {
+    let system = format!("{SYSTEM}{}", tone.rule());
     let mut args: Vec<String> = [
         "-p", "--output-format", "json", "--model", MODEL, "--max-turns", "1", "--tools", "", "--strict-mcp-config",
-        "--disable-slash-commands", "--no-session-persistence", "--system-prompt", SYSTEM,
+        "--disable-slash-commands", "--no-session-persistence", "--system-prompt",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
+    args.push(system);
     args.push(prompt(text));
     args
 }
@@ -205,8 +252,13 @@ impl Job {
 
     /// `text` corrected, or why not.
     pub fn run(&self, text: &str) -> Result<String, Failure> {
+        self.run_with(text, Tone::Keep)
+    }
+
+    /// The same, in `tone`.
+    pub fn run_with(&self, text: &str, tone: Tone) -> Result<String, Failure> {
         check(text)?;
-        let out = run_with_timeout(&self.executable, &arguments(text), &self.env, &self.cwd, TIMEOUT)?;
+        let out = run_with_timeout(&self.executable, &arguments_with(text, tone), &self.env, &self.cwd, TIMEOUT)?;
         answer(&out, text)
     }
 }
@@ -214,8 +266,13 @@ impl Job {
 /// `text` corrected by the GGUF model at `model`, run on this Mac with
 /// llama.cpp (`local_model.rs`). Blocks: run it off the main thread.
 pub fn run_local(model: &crate::local_model::Engine, text: &str) -> Result<String, Failure> {
+    run_local_with(model, text, Tone::Keep)
+}
+
+/// The same, in `tone`.
+pub fn run_local_with(model: &crate::local_model::Engine, text: &str, tone: Tone) -> Result<String, Failure> {
     check(text)?;
-    let system = format!("{SYSTEM}{LOCAL_RULES}");
+    let system = format!("{SYSTEM}{LOCAL_RULES}{}", tone.rule());
     match crate::local_model::chat(model, &system, &prompt(text), TIMEOUT) {
         Ok(answer) => finish(&answer, text),
         Err(crate::local_model::Failure::TimedOut) => Err(Failure::TimedOut),
@@ -444,5 +501,21 @@ mod tests {
         assert_eq!(job.run("hello"), Ok(dir.join("account").to_string_lossy().into_owned()));
         assert_eq!(job.run(" "), Err(Failure::Empty));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tone_tests {
+    use super::*;
+
+    #[test]
+    fn a_tone_is_asked_for_only_when_chosen() {
+        assert_eq!(Tone::parse("formal"), Some(Tone::Formal));
+        assert_eq!(Tone::parse("loud"), None);
+        let keep = arguments_with("x", Tone::Keep).join(" ");
+        assert!(!keep.contains("more formal and polished"));
+        assert!(arguments_with("x", Tone::Formal).join(" ").contains("more formal and polished"));
+        assert!(arguments_with("x", Tone::Shorter).join(" ").contains("shorter"));
+        assert_eq!(arguments("x"), arguments_with("x", Tone::Keep));
     }
 }

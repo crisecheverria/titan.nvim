@@ -34,6 +34,20 @@ pub struct Known {
     /// The least memory a Mac needs to run it: macOS lets the GPU use
     /// about three quarters of it, and the model needs room to work.
     pub memory: u64,
+    /// What lets it see pictures, fetched with it.
+    pub vision: Vision,
+}
+
+/// A model's eyes: the projector (`mmproj`) llama-server loads beside it,
+/// so the model reads the pictures it's given. Fetched and checked as the
+/// model is.
+#[derive(Debug, PartialEq)]
+pub struct Vision {
+    /// Its name in `models_dir`: the model's, so each has its own.
+    pub file: &'static str,
+    pub url: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
 }
 
 const GB: u64 = 1 << 30;
@@ -48,6 +62,12 @@ pub const SMALL: Known = Known {
     size: 2_740_937_888,
     sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
     memory: 8 * GB,
+    vision: Vision {
+        file: "Qwen3.5-4B-mmproj-F16.gguf",
+        url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/mmproj-F16.gguf",
+        size: 672_423_616,
+        sha256: "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864",
+    },
 };
 
 /// Qwen3.5-9B (Apache-2.0), 4-bit: better at Quick Ask and summaries.
@@ -59,6 +79,12 @@ pub const MEDIUM: Known = Known {
     size: 5_680_522_464,
     sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
     memory: 16 * GB,
+    vision: Vision {
+        file: "Qwen3.5-9B-mmproj-F16.gguf",
+        url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/mmproj-F16.gguf",
+        size: 918_166_080,
+        sha256: "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f",
+    },
 };
 
 /// Qwen3.5-35B-A3B (Apache-2.0), 4-bit: a mixture of experts, 3B of its
@@ -71,6 +97,12 @@ pub const LARGE: Known = Known {
     size: 17_486_174_848,
     sha256: "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123",
     memory: 32 * GB,
+    vision: Vision {
+        file: "Qwen3.5-35B-A3B-mmproj-F16.gguf",
+        url: "https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/bc014a17be43adabd7066b7a86075ff935c6a4e2/mmproj-F16.gguf",
+        size: 899_283_648,
+        sha256: "a516ab92e8240da4734d68352bdfba84c16e830ee40010b8fac80d69c77272ff",
+    },
 };
 
 /// Smallest first.
@@ -169,6 +201,8 @@ fn recommended_by(mac: &Mac, fit: impl Fn(&Known, &Mac) -> Fit) -> &'static Know
 pub enum Engine {
     File(PathBuf),
     Server { port: u16, prefix: String, model: String },
+    /// One of the bigger models, by its build's id (`big_model.rs`).
+    Big(String),
 }
 
 /// `local-model`: one of Benji's sizes, a GGUF file, or a server on this
@@ -178,6 +212,8 @@ pub enum Choice {
     Size(&'static Known),
     File(PathBuf),
     Server { url: String, port: u16, prefix: String, model: String },
+    /// One of the bigger models (`big lamq-qwen4-large`), by its build's id.
+    Big(String),
 }
 
 impl Default for Choice {
@@ -195,10 +231,18 @@ impl Engine {
         matches!(self, Engine::File(path) if path.file_name().is_some_and(|n| n == SMALL.file))
     }
 
+    /// Whether it sees the pictures it's given: one of Benji's sizes with
+    /// its eyes downloaded. The bigger models and others' servers don't
+    /// here: their pictures are read as text instead.
+    pub fn sees(&self) -> bool {
+        matches!(self, Engine::File(path) if vision_for(path).is_some())
+    }
+
     pub fn ready(&self) -> bool {
         match self {
             Engine::File(path) => path.is_file(),
             Engine::Server { .. } => true,
+            Engine::Big(id) => crate::big_model::catalog().build(id).is_some_and(crate::big_model::installed) && crate::big_model::engine_ready(),
         }
     }
 }
@@ -209,6 +253,9 @@ impl Choice {
         if let Some(known) = ALL.iter().find(|k| k.id == value) {
             return Ok(Choice::Size(known));
         }
+        if let Some(id) = value.strip_prefix("big ") {
+            return Ok(Choice::Big(id.trim().to_string()));
+        }
         if value.starts_with("http") {
             return server(value);
         }
@@ -218,7 +265,7 @@ impl Choice {
                 None => PathBuf::from(value),
             }));
         }
-        Err(format!("local-model is small, medium, large, a .gguf file, or a server on this Mac and its model, not \"{value}\""))
+        Err(format!("local-model is small, medium, large, big and a bigger model's id, a .gguf file, or a server on this Mac and its model, not \"{value}\""))
     }
 
     pub fn engine(&self) -> Engine {
@@ -226,17 +273,73 @@ impl Choice {
             Choice::Size(known) => Engine::File(path_of(known)),
             Choice::File(path) => Engine::File(path.clone()),
             Choice::Server { port, prefix, model, .. } => Engine::Server { port: *port, prefix: prefix.clone(), model: model.clone() },
+            Choice::Big(id) => Engine::Big(id.clone()),
         }
     }
 
-    /// How Settings and the bubbles name it.
+    /// How people read it outside the Free model page: what kind of model
+    /// first, then which, in plain words ("Big model (Qwen 4, 14 GB)",
+    /// "Everyday model (Qwen 3.5 9B)"). A file or a server keeps its name.
+    pub fn plain(&self) -> String {
+        match self {
+            Choice::Size(known) => {
+                let kind = match known.id {
+                    "small" => "Small model",
+                    "medium" => "Everyday model",
+                    _ => "Large model",
+                };
+                format!("{kind} ({})", plain_family(known.name))
+            }
+            Choice::Big(id) => {
+                let list = crate::big_model::catalog();
+                match list.build(id) {
+                    Some(b) => {
+                        let family = list.family(&b.family).map(|f| f.name.clone()).unwrap_or_else(|| b.family.clone());
+                        // The build's own size, as its label says: "… LAMQ 14.0 GB".
+                        let size = b.label.rsplit_once(' ').and_then(|(rest, _)| rest.rsplit_once(' ')).and_then(|(_, n)| n.parse::<f64>().ok()).unwrap_or(b.disk_gb);
+                        format!("Big model ({}, {size:.0} GB)", plain_family(&family))
+                    }
+                    None => id.clone(),
+                }
+            }
+            _ => self.name(),
+        }
+    }
+
+    /// The full name, as the Free model page shows it.
     pub fn name(&self) -> String {
         match self {
             Choice::Size(known) => known.name.to_string(),
             Choice::File(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "your model".into()),
             Choice::Server { model, .. } => model.clone(),
+            Choice::Big(id) => crate::big_model::catalog().build(id).map(|b| b.label.clone()).unwrap_or_else(|| id.clone()),
         }
     }
+}
+
+/// "Qwen3.5-35B-A3B" → "Qwen 3.5 35B", "Qwen4-35B-A3B" → "Qwen 4",
+/// "Inkling-2-Mini" → "Inkling 2 Mini": the name and its version, without
+/// the active-weights tag; a size only for the Qwen 3.5 family, whose
+/// models differ by it.
+pub fn plain_family(name: &str) -> String {
+    let parts: Vec<&str> = name.split('-').filter(|p| !(p.starts_with('A') && p.ends_with('B') && p[1..p.len() - 1].chars().all(|c| c.is_ascii_digit() || c == '.'))).collect();
+    let mut words = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let is_size = part.ends_with('B') && part[..part.len() - 1].chars().all(|c| c.is_ascii_digit() || c == '.');
+        // A size names the model only when the family has several.
+        if is_size && !(i > 0 && parts[0].contains('.')) {
+            continue;
+        }
+        // "Qwen4" → "Qwen 4".
+        match part.find(|c: char| c.is_ascii_digit()) {
+            Some(at) if at > 0 && !is_size => {
+                words.push(part[..at].to_string());
+                words.push(part[at..].to_string());
+            }
+            _ => words.push(part.to_string()),
+        }
+    }
+    words.join(" ")
 }
 
 /// `http://localhost:11434/v1 qwen3.5:9b`: only a server on this Mac, so
@@ -271,20 +374,65 @@ pub fn downloaded(known: &Known) -> bool {
     std::fs::metadata(path_of(known)).is_ok_and(|m| m.len() == known.size)
 }
 
-/// Downloads `known` into `models_dir`, telling `progress` the bytes so
-/// far about every half second; picks up a download that was stopped. The
-/// file is checked against its SHA-256 before it takes its name, so a
-/// half or wrong file is never run. Blocks; `cancel` stops it (the part
-/// kept stays for next time).
+/// The model to look at a picture with when the one in use can't see:
+/// the biggest of Benji's sizes that's downloaded with its eyes and fits
+/// this Mac. None when there's none.
+pub fn seeing_model(mac: &Mac) -> Option<&'static Known> {
+    ALL.into_iter().rev().find(|k| downloaded(k) && sees(k) && fit(k, mac) == Fit::Fits)
+}
+
+/// Where `known`'s eyes are once downloaded.
+pub fn vision_path(known: &Known) -> PathBuf {
+    models_dir().join(known.vision.file)
+}
+
+/// Whether `known` sees pictures here: its eyes are there, and whole.
+pub fn sees(known: &Known) -> bool {
+    std::fs::metadata(vision_path(known)).is_ok_and(|m| m.len() == known.vision.size)
+}
+
+/// The eyes for the model file `model`, when it's one of Benji's sizes
+/// and they're downloaded.
+fn vision_for(model: &Path) -> Option<PathBuf> {
+    let name = model.file_name()?;
+    let known = ALL.into_iter().find(|k| name == k.file)?;
+    sees(known).then(|| vision_path(known))
+}
+
+/// Everything `known` downloads: the model and its eyes.
+pub fn total(known: &Known) -> u64 {
+    known.size + known.vision.size
+}
+
+/// Downloads `known` and its eyes into `models_dir`, whichever aren't
+/// there, telling `progress` the bytes so far of `total` about every half
+/// second (what's already here counts as done); picks up a download that
+/// was stopped. Each file is checked against its SHA-256 before it takes
+/// its name, so a half or wrong file is never run. Blocks; `cancel` stops
+/// it (the part kept stays for next time).
 pub fn download(known: &Known, cancel: &AtomicBool, progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
+    let done = path_of(known);
+    if !downloaded(known) {
+        fetch(known.file, known.url, known.size, known.sha256, cancel, &|b| progress(b))?;
+    }
+    if !sees(known) {
+        fetch(known.vision.file, known.vision.url, known.vision.size, known.vision.sha256, cancel, &|b| progress(known.size + b))?;
+    }
+    progress(total(known));
+    Ok(done)
+}
+
+/// One file into `models_dir` as `file`, from `url`: `size` bytes whose
+/// SHA-256 is `sha256`.
+fn fetch(file: &str, url: &str, size: u64, sha256: &str, cancel: &AtomicBool, progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
     let dir = models_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't make {} ({e})", dir.display()))?;
-    let done = path_of(known);
-    let part = dir.join(format!("{}.part", known.file));
+    let done = dir.join(file);
+    let part = dir.join(format!("{file}.part"));
     let mut child = Command::new("/usr/bin/curl")
         .args(["--location", "--fail", "--silent", "--show-error", "--continue-at", "-", "--output"])
         .arg(&part)
-        .arg(known.url)
+        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -312,10 +460,10 @@ pub fn download(known: &Known, cancel: &AtomicBool, progress: &dyn Fn(u64)) -> R
             return Err(format!("the download failed: {}", crate::clip(why.trim().trim_start_matches("curl: "), 120)));
         }
     }
-    progress(known.size);
+    progress(size);
     let sum = Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(&part).output().map_err(|e| format!("couldn't check it ({e})"))?;
     let sum = String::from_utf8_lossy(&sum.stdout);
-    if sum.split_whitespace().next() != Some(known.sha256) {
+    if sum.split_whitespace().next() != Some(sha256) {
         let _ = std::fs::remove_file(&part);
         return Err("the file that came wasn't the right one; try again".into());
     }
@@ -327,6 +475,8 @@ struct Server {
     child: Child,
     port: u16,
     model: PathBuf,
+    /// The eyes it was started with: eyes downloaded since mean a restart.
+    vision: Option<PathBuf>,
     used: Instant,
 }
 
@@ -400,14 +550,15 @@ pub fn chat_tools(
     engine: &Engine,
     system: &str,
     user: &str,
+    pictures: &[Picture],
     tools: &[serde_json::Value],
     run: &mut dyn FnMut(&str, &serde_json::Value) -> String,
     limit: Duration,
 ) -> Result<String, Failure> {
-    const ROUNDS: usize = 12;
+    const ROUNDS: usize = 60;
     let started = Instant::now();
     let (port, path, model) = endpoint(engine)?;
-    let mut messages = vec![serde_json::json!({"role": "system", "content": system}), serde_json::json!({"role": "user", "content": user})];
+    let mut messages = vec![serde_json::json!({"role": "system", "content": system}), user_message(user, pictures)];
     for _ in 0..ROUNDS {
         let mut body = serde_json::json!({
             "messages": messages,
@@ -446,16 +597,42 @@ pub fn chat_tools(
     Err(Failure::Broken("it went round in circles".into()))
 }
 
+/// A picture the model sees: its encoded bytes, base64, and their media
+/// type (`image/png`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub base64: String,
+    pub media_type: String,
+}
+
+/// The person's message: its text alone, or with its pictures after it,
+/// as OpenAI's API (and llama-server) take them.
+fn user_message(text: &str, pictures: &[Picture]) -> serde_json::Value {
+    if pictures.is_empty() {
+        return serde_json::json!({"role": "user", "content": text});
+    }
+    let mut parts = vec![serde_json::json!({"type": "text", "text": text})];
+    for p in pictures {
+        parts.push(serde_json::json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", p.media_type, p.base64)}}));
+    }
+    serde_json::json!({"role": "user", "content": parts})
+}
+
 /// Where to send a chat: the port, the path, and the model to name (a
 /// server of the person's needs it; Benji's own runs one).
-fn endpoint(engine: &Engine) -> Result<(u16, String, Option<String>), Failure> {
+pub(crate) fn endpoint(engine: &Engine) -> Result<(u16, String, Option<String>), Failure> {
     match engine {
         Engine::File(model) => Ok((serve(model)?, "/v1/chat/completions".into(), None)),
+        Engine::Big(id) => {
+            let list = crate::big_model::catalog();
+            let build = list.build(id).ok_or_else(|| Failure::Broken(format!("Benji doesn't know the model {id}; pick one in Settings › Free Model")))?;
+            let model = list.family(&build.family).map(|f| f.model_id.clone());
+            Ok((serve_big(build)?, "/v1/chat/completions".into(), model))
+        }
         Engine::Server { port, prefix, model } => {
             // Said plainly when it isn't running, before a request waits on it.
             let up = || TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], *port)), Duration::from_secs(2)).is_ok();
-            // ping's server, started as Benji's own would be.
-            if !up() && !start_ping(*port) || !up() {
+            if !up() {
                 return Err(Failure::Broken(format!("your model server on port {port} didn't answer; is it running?")));
             }
             Ok((*port, format!("{prefix}/chat/completions"), Some(model.clone())))
@@ -463,29 +640,9 @@ fn endpoint(engine: &Engine) -> Result<(u16, String, Option<String>), Failure> {
     }
 }
 
-/// Starts ping (`pingd start --wait`) when `port` is its: whether it did.
-fn start_ping(port: u16) -> bool {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let pingd = home.join(".local/bin/pingd");
-    let its = std::fs::read_to_string(home.join(".ping/config.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["port"].as_u64())
-        .unwrap_or(7464);
-    if !pingd.is_file() || its != u64::from(port) {
-        return false;
-    }
-    std::process::Command::new(pingd)
-        .args(["start", "--wait"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-/// Stops the server now, if it runs.
+/// Stops the servers now, if they run.
 pub fn stop() {
+    *QUICK.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *SERVER.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -503,7 +660,7 @@ fn serve(model: &Path) -> Result<u16, Failure> {
     let mut slot = SERVER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(server) = slot.as_mut() {
         let alive = matches!(server.child.try_wait(), Ok(None));
-        if alive && server.model == model {
+        if alive && server.model == model && server.vision == vision_for(model) {
             server.used = Instant::now();
             return Ok(server.port);
         }
@@ -511,14 +668,88 @@ fn serve(model: &Path) -> Result<u16, Failure> {
     }
     let program = server_program().ok_or(Failure::NoServer)?;
     let port = free_port()?;
-    let child = start(&program, model, port)?;
-    let mut server = Server { child, port, model: model.to_path_buf(), used: Instant::now() };
+    let vision = vision_for(model);
+    let child = start(&program, model, vision.as_deref(), port)?;
+    let mut server = Server { child, port, model: model.to_path_buf(), vision, used: Instant::now() };
     wait_ready(&mut server)?;
     *slot = Some(server);
     drop(slot);
     reaper();
     Ok(port)
 }
+
+/// The small model on a server of its own, for quick decisions
+/// (`decide.rs`): the model in use may be one that can't make them (MLX
+/// takes no grammar), and swapping models for each would unload it.
+static QUICK: Mutex<Option<Server>> = Mutex::new(None);
+
+/// What makes quick decisions: the small model, or the everyday one when
+/// only that is here. Started if needed, beside the model in use, unless
+/// that's the same one.
+pub fn quick() -> Result<Engine, Failure> {
+    let model = [&SMALL, &MEDIUM].into_iter().map(path_of).find(|p| p.is_file()).ok_or_else(|| Failure::NoModel(path_of(&SMALL)))?;
+    let at = |port: u16| Engine::Server { port, prefix: "/v1".into(), model: "quick".into() };
+    let same = SERVER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.model == model);
+    if same {
+        return Ok(at(serve(&model)?));
+    }
+    let mut slot = QUICK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(server) = slot.as_mut() {
+        if matches!(server.child.try_wait(), Ok(None)) && server.model == model {
+            server.used = Instant::now();
+            return Ok(at(server.port));
+        }
+        *slot = None;
+    }
+    let program = server_program().ok_or(Failure::NoServer)?;
+    let port = free_port()?;
+    // Small batches and a save point at each: a list of controls read once
+    // is kept, and only the words after it are read again.
+    let mut args: Vec<String> = ["--host", "127.0.0.1", "--port", &port.to_string(), "--ctx-size", "16384", "--n-gpu-layers", "99"].iter().map(|a| a.to_string()).collect();
+    args.extend(["--parallel", "1", "--jinja", "--no-webui", "--ubatch-size", "128", "--checkpoint-min-step", "0", "--model"].iter().map(|a| a.to_string()));
+    args.push(model.to_string_lossy().into_owned());
+    let child = start_with(&program, &args, &[])?;
+    let mut server = Server { child, port, model, vision: None, used: Instant::now() };
+    wait_ready(&mut server)?;
+    *slot = Some(server);
+    drop(slot);
+    reaper();
+    Ok(at(port))
+}
+
+/// The port of a server running a bigger model, started if needed: LAMQ,
+/// as `start` starts llama-server, ended with the app.
+fn serve_big(build: &crate::big_model::Build) -> Result<u16, Failure> {
+    let dir = crate::big_model::dir_of(&build.repo);
+    if !crate::big_model::installed(build) {
+        return Err(Failure::Broken(format!("{} isn't downloaded yet: Settings › Free Model", build.label)));
+    }
+    if !crate::big_model::engine_ready() {
+        return Err(Failure::Broken("LookAtMyQuant isn't set up yet: Download & Use in Settings › Free Model".into()));
+    }
+    let mut slot = SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(server) = slot.as_mut() {
+        let alive = matches!(server.child.try_wait(), Ok(None));
+        if alive && server.model == dir {
+            server.used = Instant::now();
+            return Ok(server.port);
+        }
+        *slot = None;
+    }
+    let port = free_port()?;
+    let args = crate::big_model::serve_args(build, port).ok_or_else(|| Failure::Broken(format!("Benji doesn't know how to start {}", build.label)))?;
+    let child = start_with(&crate::big_model::lamq_program(), &args, &[("PYTHONUNBUFFERED", "1"), ("HF_HUB_OFFLINE", "1")])?;
+    let mut server = Server { child, port, model: dir, vision: None, used: Instant::now() };
+    // A big model takes a while to load from disk the first time.
+    wait_ready_for(&mut server, BIG_LOADING)?;
+    *slot = Some(server);
+    drop(slot);
+    reaper();
+    Ok(port)
+}
+
+/// How long a bigger model may take to load.
+const BIG_LOADING: Duration = Duration::from_secs(300);
 
 /// `llama-server`: the one inside the app (next to its executable) when
 /// it ships one, else one installed on this Mac (Homebrew's llama.cpp).
@@ -529,7 +760,20 @@ pub fn server_program() -> Option<PathBuf> {
 
 /// `llama-server` behind a shell that ends it when this app goes, in a
 /// process group of its own so both stop together.
-fn start(program: &Path, model: &Path, port: u16) -> Result<Child, Failure> {
+fn start(program: &Path, model: &Path, vision: Option<&Path>, port: u16) -> Result<Child, Failure> {
+    let mut args: Vec<String> = ["--host", "127.0.0.1", "--port", &port.to_string(), "--ctx-size", "32768", "--n-gpu-layers", "99"].iter().map(|a| a.to_string()).collect();
+    args.extend(["--parallel", "1", "--jinja", "--no-webui", "--model"].iter().map(|a| a.to_string()));
+    args.push(model.to_string_lossy().into_owned());
+    if let Some(vision) = vision {
+        args.push("--mmproj".into());
+        args.push(vision.to_string_lossy().into_owned());
+    }
+    start_with(program, &args, &[])
+}
+
+/// `program` with `args` behind a shell that ends it when this app goes,
+/// in a process group of its own so both stop together.
+fn start_with(program: &Path, args: &[String], env: &[(&str, &str)]) -> Result<Child, Failure> {
     use std::os::unix::process::CommandExt;
     let watcher = r#"app=$1; shift; "$@" & s=$!
 trap 'kill $s 2>/dev/null; exit 0' TERM INT
@@ -541,22 +785,25 @@ kill $s 2>/dev/null"#;
         .arg("sh")
         .arg(std::process::id().to_string())
         .arg(program)
-        .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--ctx-size", "16384", "--n-gpu-layers", "99"])
-        .args(["--parallel", "1", "--jinja", "--no-webui", "--model"])
-        .arg(model)
+        .args(args)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .map_err(|e| Failure::Broken(format!("llama-server didn't start ({e})")))
+        .map_err(|e| Failure::Broken(format!("{} didn't start ({e})", program.file_name().unwrap_or_default().to_string_lossy())))
 }
 
 fn wait_ready(server: &mut Server) -> Result<(), Failure> {
+    wait_ready_for(server, LOADING)
+}
+
+fn wait_ready_for(server: &mut Server, limit: Duration) -> Result<(), Failure> {
     let started = Instant::now();
-    while started.elapsed() < LOADING {
+    while started.elapsed() < limit {
         if let Ok(Some(_)) = server.child.try_wait() {
-            return Err(Failure::Broken("llama-server stopped while loading the model".into()));
+            return Err(Failure::Broken("the model's server stopped while loading the model".into()));
         }
         if let Ok((200, _)) = get(server.port, "/health", Duration::from_secs(2)) {
             return Ok(());
@@ -573,9 +820,11 @@ fn reaper() {
         std::thread::spawn(|| {
             loop {
                 std::thread::sleep(Duration::from_secs(20));
-                let mut slot = SERVER.lock().unwrap_or_else(|e| e.into_inner());
-                if slot.as_ref().is_some_and(|s| s.used.elapsed() >= IDLE) {
-                    *slot = None;
+                for server in [&SERVER, &QUICK] {
+                    let mut slot = server.lock().unwrap_or_else(|e| e.into_inner());
+                    if slot.as_ref().is_some_and(|s| s.used.elapsed() >= IDLE) {
+                        *slot = None;
+                    }
                 }
             }
         });
@@ -593,7 +842,7 @@ fn get(port: u16, path: &str, limit: Duration) -> Result<(u16, Vec<u8>), Failure
     request(port, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"), limit)
 }
 
-fn post(port: u16, path: &str, body: &str, limit: Duration) -> Result<(u16, Vec<u8>), Failure> {
+pub(crate) fn post(port: u16, path: &str, body: &str, limit: Duration) -> Result<(u16, Vec<u8>), Failure> {
     let head = format!(
         "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -645,6 +894,22 @@ fn unchunk(mut body: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_goes_after_the_text() {
+        assert_eq!(user_message("hi", &[]), serde_json::json!({"role": "user", "content": "hi"}));
+        let with = user_message("what's this?", &[Picture { base64: "AAA=".into(), media_type: "image/png".into() }]);
+        assert_eq!(with["content"][0], serde_json::json!({"type": "text", "text": "what's this?"}));
+        assert_eq!(with["content"][1]["image_url"]["url"], "data:image/png;base64,AAA=");
+    }
+
+    #[test]
+    fn each_size_has_eyes_of_its_own() {
+        let files: Vec<_> = ALL.iter().map(|k| k.vision.file).collect();
+        assert_eq!(files.len(), 3);
+        assert!(ALL.iter().all(|k| k.vision.file != k.file && k.vision.url.ends_with("mmproj-F16.gguf") && k.vision.sha256.len() == 64));
+        assert_eq!(total(&SMALL), SMALL.size + 672_423_616);
+    }
 
     #[test]
     fn reads_local_model() {
@@ -754,5 +1019,18 @@ mod a_server_of_ones_own {
         let engine = Choice::parse(&format!("{url} any")).unwrap().engine();
         let answer = chat(&engine, "Answer with one word.", "What colour is the sky on a clear day?", Duration::from_secs(60)).unwrap();
         assert!(answer.to_lowercase().contains("blue"), "{answer}");
+    }
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::plain_family;
+
+    #[test]
+    fn model_names_read_plainly() {
+        assert_eq!(plain_family("Qwen3.5-4B"), "Qwen 3.5 4B");
+        assert_eq!(plain_family("Qwen3.5-35B-A3B"), "Qwen 3.5 35B");
+        assert_eq!(plain_family("Qwen4-35B-A3B"), "Qwen 4");
+        assert_eq!(plain_family("Inkling-2-Mini"), "Inkling 2 Mini");
     }
 }

@@ -165,7 +165,7 @@ fn main() {
             calls.push(format!("{name}({} {:?}->{:?}){}", short("path"), short("old"), short("new"), if said.starts_with("Error") { " ERR" } else { "" }));
             said
         };
-        let answer = local_model::chat_tools(&engine, SYSTEM, task.ask, &tools, &mut run, Duration::from_secs(180));
+        let answer = local_model::chat_tools(&engine, SYSTEM, task.ask, &[], &tools, &mut run, Duration::from_secs(180));
         let secs = started.elapsed().as_secs_f64();
         let answer = match answer {
             Ok(a) => a,

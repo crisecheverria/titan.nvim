@@ -3,6 +3,8 @@
 # against it, headless. `run.sh flood` floods a turn to measure the feed.
 set -e
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/.." && pwd)
+# Titan's own Markdown style, on its own.
+[ "$1" = flood ] || nvim --headless -u NONE -l "$here/markdown.lua"
 w=$(mktemp -d /tmp/titan-nvim.XXXX); w=$(cd "$w" && pwd -P)
 mkdir -p "$w/claude" "$w/project" "$w/support" "$w/mcp"
 printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$w/project" > "$w/claude/.claude.json"

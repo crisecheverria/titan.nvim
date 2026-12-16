@@ -38,10 +38,10 @@ V.ratio = 85
 V.settle = 200
 
 -- Whether a session's pane shows mddog here: under neorex, with its
--- settings on, mddog and Rex there.
+-- settings on (and view not "feed"), mddog and Rex there.
 function V.on()
   local ok, titan = pcall(require, "titan")
-  return vim.g.neorex == true and ok and titan.neorex() and Reader.exe() ~= nil
+  return vim.g.neorex == true and ok and titan.neorex() and titan.config.view ~= "feed" and Reader.exe() ~= nil
     and vim.env.REX_BLOCK ~= nil and V.rex() ~= nil or false
 end
 
@@ -195,6 +195,63 @@ local function feed_block(feed)
   end
 end
 
+-- The Rex block showing window `win`, found as feed_block finds the feed's.
+local function block_of(win)
+  local said = blocks()
+  if not said then
+    return nil
+  end
+  local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win))
+  local label = name:match("^titan://[^/]+/(.*)$") or vim.fn.fnamemodify(name, ":t")
+  local window
+  for _, b in ipairs(said) do
+    if b.block_id == vim.env.REX_BLOCK then
+      window = b.window_id
+    end
+  end
+  for _, b in ipairs(said) do
+    if b.label == label and (window == nil or b.window_id == window) then
+      return b.block_id
+    end
+  end
+end
+
+-- $MDD_HANDOFF for an mddog pane: the command mddog runs, with the key as
+-- $1, for : and i. It hands them to V.handoff here, for session `key`
+-- (nil: the window Neovim is in). Nil when this Neovim has no server.
+function V.handoff_cmd(key)
+  local server = vim.v.servername
+  if not server or server == "" then
+    return nil
+  end
+  -- $1 is : or i, safe between single quotes.
+  local call = ("v:lua.require'titan.view'.handoff(%s, '$1')"):format(key and ("'" .. key .. "'") or "v:null")
+  return ("'%s' --server '%s' --remote-expr \"%s\" >/dev/null 2>&1"):format(vim.v.progpath, server, call)
+end
+
+-- A key pressed in mddog, handed back: Rex's focus on Neovim, in the
+-- session's prompt (or the window Neovim is in), and then `:` opens the
+-- command line, `i` types in the prompt.
+function V.handoff(key, k)
+  vim.schedule(function()
+    local titan = require("titan")
+    local feed = key and titan._state().feeds[key] or nil
+    local win = feed and vim.fn.win_findbuf(feed.prompt)[1] or vim.api.nvim_get_current_win()
+    vim.api.nvim_set_current_win(win)
+    local block = block_of(win)
+    if block and V.rex() then
+      V.run({ V.rex(), "focus", block })
+    end
+    local esc = vim.keycode("<C-\\><C-n>")
+    if k == ":" then
+      vim.api.nvim_feedkeys(esc .. ":", "n", false)
+    elseif k == "i" then
+      vim.api.nvim_feedkeys(esc .. (feed and "GA" or "i"), "n", false)
+    end
+  end)
+  return ""
+end
+
 -- The label of neorex's first pane (the Rex block it started in,
 -- $REX_BLOCK), or nil.
 local function root_label()
@@ -312,7 +369,7 @@ function V.attach(feed)
     local label = "Titan · " .. ((feed.status or {}).title or name or key)
     local editor = (vim.env.EDITOR and vim.env.EDITOR ~= "") and vim.env.EDITOR or vim.v.progpath
     local out = V.run({ V.rex(), "split", "--json", "--focus=false", "--split", "above", "--ratio", tostring(V.ratio), "--label", label, "-b", from,
-      "--", "/usr/bin/env", "EDITOR=" .. editor, Reader.exe(), V.file(key) })
+      "--", "/usr/bin/env", "EDITOR=" .. editor, "MDD_HANDOFF=" .. (V.handoff_cmd(key) or ""), Reader.exe(), V.file(key) })
     local ok, said = pcall(vim.json.decode, out or "")
     local block = ok and type(said) == "table" and type(said.block_ids) == "table" and said.block_ids[1] or nil
     if not block then

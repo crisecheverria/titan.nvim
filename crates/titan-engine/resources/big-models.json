@@ -1,0 +1,248 @@
+{
+ "schema": 1,
+ "about": "The bigger free models Benji offers, run by LookAtMyQuant (github.com/ShinMegamiBoson/lookatmyquant, MIT) on Apple silicon. The list and the picks for each Mac's memory come from ping (github.com/pmndre/ping, MIT, (c) 2026 pmndre).",
+ "families": [
+  {
+   "id": "qwen4-35b-a3b",
+   "name": "Qwen4-35B-A3B",
+   "license": "Apache-2.0",
+   "tagline": "Stronger agentic tool-use & factual knowledge \u00b7 heavier disk & slower prefill",
+   "about": "The best at using tools and knowing things: what Benji leans on to build and fix. Slower to start answering.",
+   "modelId": "qwen4-35b-a3b",
+   "picks": [
+    [
+     16,
+     "3.5-17.1gb"
+    ],
+    [
+     32,
+     "11.8gb"
+    ],
+    [
+     null,
+     "14.0gb"
+    ]
+   ],
+   "args": [
+    "--temp",
+    "1.0",
+    "--top-p",
+    "0.95",
+    "--top-k",
+    "20",
+    "--prompt-cache",
+    "2",
+    "--global-kv",
+    "q8_0"
+   ],
+   "wholeArgs": [
+    "--no-mtp"
+   ]
+  },
+  {
+   "id": "inkling-2-mini",
+   "name": "Inkling-2-Mini",
+   "license": "Apache-2.0",
+   "tagline": "Fastest & nimble \u00b7 4-bit DSpark drafter \u00b7 strong coding & reasoning",
+   "about": "Very fast, and strong at code and maths. A little less knowledge than Qwen4.",
+   "modelId": "inkling-2-mini",
+   "picks": [
+    [
+     8,
+     "3.9gb"
+    ],
+    [
+     12,
+     "5.4gb"
+    ],
+    [
+     24,
+     "8.9gb"
+    ],
+    [
+     32,
+     "11.2gb"
+    ],
+    [
+     null,
+     "12.8gb"
+    ]
+   ],
+   "args": [
+    "--temp",
+    "1.0",
+    "--top-p",
+    "1.0",
+    "--top-k",
+    "0",
+    "--max-batch",
+    "1",
+    "--prompt-cache",
+    "1"
+   ],
+   "wholeArgs": [],
+   "drafter": {
+    "repo": "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-drafter",
+    "files": [
+     "manifest.json",
+     "config.json",
+     "mtp_4bit.safetensors",
+     "shortlist_freq_32k.npy"
+    ],
+    "diskGb": 0.18
+   }
+  }
+ ],
+ "models": [
+  {
+   "id": "lamq-inkling-12.8gb",
+   "family": "inkling-2-mini",
+   "variant": "12.8gb",
+   "repo": "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-12.8GB",
+   "label": "Inkling-2-Mini LAMQ 12.8 GB",
+   "summary": "BF16 teacher parity \u00b7 highest fidelity",
+   "reasoningNote": "96.0% GSM8K \u00b7 95.7% HumanEval \u00b7 16/16 16k recall \u00b7 0.008 KL",
+   "peakRamGb": 13.5,
+   "diskGb": 12.74,
+   "isSplit": false,
+   "defaultContext": 65536
+  },
+  {
+   "id": "lamq-inkling-11.2gb",
+   "family": "inkling-2-mini",
+   "variant": "11.2gb",
+   "repo": "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-11.2GB",
+   "label": "Inkling-2-Mini LAMQ 11.2 GB",
+   "summary": "Highest benchmark average (96.3%)",
+   "reasoningNote": "97.5% GSM8K \u00b7 95.1% HumanEval \u00b7 0.013 KL",
+   "peakRamGb": 12,
+   "diskGb": 11.16,
+   "isSplit": false,
+   "defaultContext": 65536
+  },
+  {
+   "id": "lamq-inkling-8.9gb",
+   "family": "inkling-2-mini",
+   "variant": "8.9gb",
+   "repo": "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-8.9GB",
+   "label": "Inkling-2-Mini LAMQ 8.9 GB",
+   "summary": "Best speed + reasoning balance \u00b7 fastest prefill & drafted decode",
+   "reasoningNote": "96.5% GSM8K \u00b7 94.5% HumanEval \u00b7 15/16 16k recall \u00b7 0.028 KL",
+   "peakRamGb": 9.7,
+   "diskGb": 8.85,
+   "isSplit": false,
+   "defaultContext": 65536
+  },
+  {
+   "id": "lamq-inkling-5.4gb",
+   "family": "inkling-2-mini",
+   "variant": "5.4gb",
+   "repo": "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB",
+   "label": "Inkling-2-Mini LAMQ 5.4 GB",
+   "summary": "Compact & snappy \u00b7 best sub-2 bpp quality, fastest code decode",
+   "reasoningNote": "93.5% GSM8K \u00b7 85.4% HumanEval \u00b7 0.086 KL",
+   "peakRamGb": 6.4,
+   "diskGb": 5.38,
+   "isSplit": false,
+   "defaultContext": 32768
+  },
+  {
+   "id": "lamq-inkling-4.7gb",
+   "family": "inkling-2-mini",
+   "variant": "4.7gb",
+   "repo": "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-4.7GB",
+   "label": "Inkling-2-Mini LAMQ 4.7 GB",
+   "summary": "Ultra-light all-in-RAM \u00b7 fits 8\u201312 GB machines with drafter",
+   "reasoningNote": "94.5% GSM8K \u00b7 78.0% HumanEval \u00b7 0.118 KL",
+   "peakRamGb": 5.8,
+   "diskGb": 4.72,
+   "isSplit": false,
+   "defaultContext": 32768
+  },
+  {
+   "id": "lamq-inkling-3.9gb",
+   "family": "inkling-2-mini",
+   "variant": "3.9gb",
+   "repo": "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-3.9GB",
+   "label": "Inkling-2-Mini LAMQ 3.9 GB",
+   "summary": "Smallest all-in-RAM build \u00b7 fits 8 GB Macs with drafter",
+   "reasoningNote": "88.5% GSM8K \u00b7 70.7% HumanEval \u00b7 0.219 KL",
+   "peakRamGb": 4.9,
+   "diskGb": 3.85,
+   "isSplit": false,
+   "defaultContext": 32768
+  },
+  {
+   "id": "lamq-inkling-3.9-5.6gb",
+   "family": "inkling-2-mini",
+   "variant": "3.9-5.6gb",
+   "repo": "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-3.9-5.6GB",
+   "label": "Inkling-2-Mini LAMQ 3.9+5.6 GB flash split",
+   "summary": "High quality in 3.9 GB RAM by streaming cold experts from SSD",
+   "reasoningNote": "96.5% of BF16 macro-4 \u00b7 16/16 16k recall",
+   "peakRamGb": 3.9,
+   "diskGb": 9.46,
+   "isSplit": true,
+   "defaultContext": 32768
+  },
+  {
+   "id": "lamq-qwen4-large",
+   "family": "qwen4-35b-a3b",
+   "variant": "14.0gb",
+   "repo": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.0GB",
+   "label": "Qwen4-35B-A3B LAMQ 14.0 GB",
+   "summary": "Highest Qwen4 quality \u00b7 matches BF16 (85.1% 3-task avg)",
+   "reasoningNote": "95.3% AIME 2025 \u00b7 87.9% GPQA Diamond \u00b7 72.0% LiveCodeBench",
+   "peakRamGb": 14,
+   "diskGb": 21.94,
+   "isSplit": false,
+   "defaultContext": 65536
+  },
+  {
+   "id": "lamq-qwen4-medium",
+   "family": "qwen4-35b-a3b",
+   "variant": "11.8gb",
+   "repo": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-11.8GB",
+   "label": "Qwen4-35B-A3B LAMQ 11.8 GB",
+   "summary": "Fastest all-in-RAM Qwen4 \u00b7 strong tool-use & reasoning",
+   "reasoningNote": "95.3% AIME 2025 \u00b7 86.0% GPQA Diamond \u00b7 69.1% LiveCodeBench",
+   "peakRamGb": 11.8,
+   "diskGb": 19.77,
+   "isSplit": false,
+   "defaultContext": 65536
+  },
+  {
+   "id": "lamq-qwen4-small",
+   "family": "qwen4-35b-a3b",
+   "variant": "5.3-17.5gb",
+   "repo": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-5.3-17.5GB",
+   "label": "Qwen4-35B-A3B LAMQ 5.3 GB split",
+   "summary": "Full 14 GB quality in 5.3 GB RAM by streaming cold experts from SSD",
+   "reasoningNote": "95.3% AIME 2025 \u00b7 87.9% GPQA Diamond \u00b7 72.0% LiveCodeBench",
+   "peakRamGb": 5.3,
+   "diskGb": 22.09,
+   "isSplit": true,
+   "defaultContext": 32768,
+   "defaultRouterMode": "stock"
+  },
+  {
+   "id": "lamq-qwen4-tiny",
+   "family": "qwen4-35b-a3b",
+   "variant": "3.5-17.1gb",
+   "repo": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-3.5-17.1GB",
+   "label": "Qwen4-35B-A3B LAMQ 3.5 GB split",
+   "summary": "Full 11.8 GB quality in 3.5 GB RAM \u00b7 runs on 8\u201316 GB machines",
+   "reasoningNote": "95.3% AIME 2025 \u00b7 86.0% GPQA Diamond \u00b7 69.1% LiveCodeBench",
+   "peakRamGb": 3.5,
+   "diskGb": 19.93,
+   "isSplit": true,
+   "defaultContext": 32768,
+   "defaultRouterMode": "stock"
+  }
+ ],
+ "lamq": {
+  "source": "https://github.com/ShinMegamiBoson/lookatmyquant/archive/aa7247bad105d4e4c97624fc9c8fba9004060bc7.tar.gz",
+  "version": "aa7247b",
+  "python": ">=3.10,<3.14"
+ }
+}

@@ -74,7 +74,9 @@ M.config = {
   pictures = 12,
   -- The feed's Markdown drawn by Titan when no Markdown plugin draws it
   -- (render-markdown.nvim draws it when loaded): headings, code, bullets,
-  -- quotes and rules. false: only Neovim's own highlighting.
+  -- quotes, rules, tables, checkboxes and callouts. "titan": Titan's even
+  -- when a Markdown plugin is loaded, which then draws only your other
+  -- Markdown. false: only Neovim's own highlighting.
   markdown = true,
   -- R in the feed (:Titan read): the reply, or the whole conversation, in
   -- this reader beside Neovim (tmux, Rex, kitty or WezTerm). mddog's `mdd`
@@ -83,7 +85,7 @@ M.config = {
   -- The reader shows the whole conversation, since the last /clear, and
   -- keeps it whole as replies come; false: R on a reply shows that reply,
   -- and the reader follows one reply at a time. nil: whole under neorex
-  -- (Rex panes), one reply elsewhere.
+  -- (Rex panes) unless view = "feed", one reply elsewhere.
   reader_whole = nil,
   -- Under neorex (https://github.com/alexrlocke/neorex), Neovim's windows
   -- are Rex panes and it has one tab page: a change Claude asks to make
@@ -94,6 +96,10 @@ M.config = {
   -- this Neovim (vim.g.neorex); in kitty, or Neovim alone in Rex, nothing
   -- changes. false: never.
   neorex = true,
+  -- Under neorex, a session's pane shows its conversation in mddog, the
+  -- prompt a Neovim pane under it. "feed": the feed, in Neovim, as
+  -- everywhere else (R still opens mddog beside it).
+  view = "mddog",
   -- mddog's reader (mdd) and neorex, at the versions titan.nvim pins,
   -- downloaded into stdpath("data")/titan/tools when missing (at startup,
   -- or :Titan tools, which also says where they are). The reader uses this mdd
@@ -791,14 +797,16 @@ local function whole_conversation(key, done)
 end
 
 -- Whether the reader keeps the whole conversation: `reader_whole`, else
--- under neorex.
+-- under neorex, where mddog shows the session (not with view = "feed":
+-- the feed is there, and R reads the reply under the cursor).
 local function reader_whole()
   local w = M.config.reader_whole
   if w == nil then
-    return vim.g.neorex == true
+    return vim.g.neorex == true and M.config.view ~= "feed"
   end
   return w == true
 end
+M._reader_whole = reader_whole
 
 -- The reply under the cursor in the feed, else the whole conversation, in
 -- the reader beside Neovim (reader.lua); with reader_whole, always the
@@ -1514,6 +1522,7 @@ function M.setup(opts)
   M.config = vim.tbl_extend("force", M.config, opts or {})
   Feed.drops = M.config.drops ~= false
   require("titan.markdown").style = M.config.markdown ~= false
+  require("titan.markdown").own = M.config.markdown == "titan"
   require("titan.reader").cmd = M.config.reader or false
   require("titan.reader").fetch = whole_conversation
   require("titan.view").fetch = whole_conversation

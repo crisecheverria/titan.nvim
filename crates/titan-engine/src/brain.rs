@@ -106,8 +106,8 @@ pub fn local_model(choices: &Choices) -> Engine {
 
 fn local_name(choices: &Choices) -> String {
     match &choices.fix_english {
-        Model::Local(Some(path)) => Choice::File(path.clone()).name(),
-        _ => choices.local.name(),
+        Model::Local(Some(path)) => Choice::File(path.clone()).plain(),
+        _ => choices.local.plain(),
     }
 }
 
@@ -155,6 +155,6 @@ mod tests {
         // With Haiku for Fix my English, Quick Ask still has the model chosen.
         let medium = Choices { fix_english: Model::Haiku, local: Choice::Size(&crate::local_model::MEDIUM) };
         assert_eq!(local_model(&medium), Engine::File(crate::local_model::path_of(&crate::local_model::MEDIUM)));
-        assert_eq!(route(Helper::QuickAsk, &medium).by, "Qwen3.5-9B");
+        assert_eq!(route(Helper::QuickAsk, &medium).by, "Everyday model (Qwen 3.5 9B)");
     }
 }

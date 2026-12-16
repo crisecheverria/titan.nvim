@@ -247,9 +247,14 @@ pub struct Settings {
     /// codes (`en, sv`): text in the first becomes the second, any other
     /// becomes the first. Unless set: English and the Mac's other language.
     pub translate_languages: Vec<String>,
+    /// `apps-off`: apps a Benji doesn't sit on, by their windows' owner
+    /// (`Ghostty, kitty`), turned off in Settings › Apps.
+    pub apps_off: Vec<String>,
     /// `fix-english-model`: `local`, a free model on this Mac (the
     /// default: Benji's download, or a `.gguf` file), or `haiku` (Claude).
     pub fix_english_model: crate::fix_english::Model,
+    /// `fix-english-tone`: keep (the default), formal or shorter.
+    pub fix_english_tone: crate::fix_english::Tone,
     /// `local-model`: the model on this Mac the free helpers use: `small`
     /// (the default), `medium`, `large`, a `.gguf` file, or a server on this
     /// Mac and its model (`http://localhost:11434/v1 qwen3.5:9b`).
@@ -263,21 +268,21 @@ pub struct Settings {
     pub problems: Vec<String>,
 }
 
-/// Fix my English's keys unless `fix-english-key` says otherwise: ⌃⌥E.
-pub const DEFAULT_FIX_ENGLISH_KEY: &str = "ctrl+alt+e";
-/// Quick Ask's keys unless `quick-ask-key` says otherwise: ⌃⌥A.
-pub const DEFAULT_QUICK_ASK_KEY: &str = "ctrl+alt+a";
-/// Point and ask's keys unless `point-key` says otherwise: ⌃⌥P. Not
-/// ⌃⌥Space, macOS's key for the next input source.
-pub const DEFAULT_POINT_KEY: &str = "ctrl+alt+p";
-/// The Shelf unless `shelf-key` says otherwise: ⌃⌥H, for history.
-pub const DEFAULT_SHELF_KEY: &str = "ctrl+alt+h";
-/// Point for a Benji unless `pick-key` says otherwise: ⌃⌥B.
-pub const DEFAULT_PICK_KEY: &str = "ctrl+alt+b";
-/// Translate's keys unless `translate-key` says otherwise: ⌃⌥T.
-pub const DEFAULT_TRANSLATE_KEY: &str = "ctrl+alt+t";
-/// Summarize's keys unless `summarize-key` says otherwise: ⌃⌥S.
-pub const DEFAULT_SUMMARIZE_KEY: &str = "ctrl+alt+s";
+/// Fix my English's keys unless `fix-english-key` says otherwise: ⌥⌘E.
+pub const DEFAULT_FIX_ENGLISH_KEY: &str = "alt+cmd+e";
+/// Quick Ask's keys unless `quick-ask-key` says otherwise: ⌥⌘A.
+pub const DEFAULT_QUICK_ASK_KEY: &str = "alt+cmd+a";
+/// Point and ask's keys unless `point-key` says otherwise: ⌥⌘P.
+pub const DEFAULT_POINT_KEY: &str = "alt+cmd+p";
+/// The Shelf unless `shelf-key` says otherwise: ⌃⌥⌘H, for history (⌥⌘H
+/// is the Mac's Hide Others).
+pub const DEFAULT_SHELF_KEY: &str = "ctrl+alt+cmd+h";
+/// Point for a Benji unless `pick-key` says otherwise: ⌥⌘B.
+pub const DEFAULT_PICK_KEY: &str = "alt+cmd+b";
+/// Translate's keys unless `translate-key` says otherwise: ⌥⌘T.
+pub const DEFAULT_TRANSLATE_KEY: &str = "alt+cmd+t";
+/// Summarize's keys unless `summarize-key` says otherwise: ⌥⌘S.
+pub const DEFAULT_SUMMARIZE_KEY: &str = "alt+cmd+s";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -306,6 +311,7 @@ impl Default for Settings {
             assistant_mode: crate::PermissionMode::Auto,
             fix_english_key: Some(DEFAULT_FIX_ENGLISH_KEY.into()),
             fix_english_model: crate::fix_english::Model::default(),
+            fix_english_tone: crate::fix_english::Tone::default(),
             local_model: crate::local_model::Choice::default(),
             quick_ask_key: Some(DEFAULT_QUICK_ASK_KEY.into()),
             point_key: Some(DEFAULT_POINT_KEY.into()),
@@ -314,6 +320,7 @@ impl Default for Settings {
             translate_key: Some(DEFAULT_TRANSLATE_KEY.into()),
             summarize_key: Some(DEFAULT_SUMMARIZE_KEY.into()),
             translate_languages: Vec::new(),
+            apps_off: Vec::new(),
             editor: "nvim".into(),
             acp_agents: false,
             problems: Vec::new(),
@@ -428,39 +435,40 @@ impl Settings {
                 },
                 "fix-english-key" => match value.trim() {
                     "off" | "none" => s.fix_english_key = None,
-                    "" => bad("fix-english-key is keys like ctrl+alt+e, or off".into()),
+                    "" => bad("fix-english-key is keys like alt+cmd+e, or off".into()),
                     keys => s.fix_english_key = Some(keys.to_string()),
                 },
                 "point-key" => match value.trim() {
                     "off" | "none" => s.point_key = None,
-                    "" => bad("point-key is keys like ctrl+alt+p, or off".into()),
+                    "" => bad("point-key is keys like alt+cmd+p, or off".into()),
                     keys => s.point_key = Some(keys.to_string()),
                 },
                 "shelf-key" => match value.trim() {
                     "off" | "none" => s.shelf_key = None,
-                    "" => bad("shelf-key is keys like ctrl+alt+h, or off".into()),
+                    "" => bad("shelf-key is keys like ctrl+alt+cmd+h, or off".into()),
                     keys => s.shelf_key = Some(keys.to_string()),
                 },
                 "pick-key" => match value.trim() {
                     "off" | "none" => s.pick_key = None,
-                    "" => bad("pick-key is keys like ctrl+alt+b, or off".into()),
+                    "" => bad("pick-key is keys like alt+cmd+b, or off".into()),
                     keys => s.pick_key = Some(keys.to_string()),
                 },
                 "quick-ask-key" => match value.trim() {
                     "off" | "none" => s.quick_ask_key = None,
-                    "" => bad("quick-ask-key is keys like ctrl+alt+a, or off".into()),
+                    "" => bad("quick-ask-key is keys like alt+cmd+a, or off".into()),
                     keys => s.quick_ask_key = Some(keys.to_string()),
                 },
                 "translate-key" => match value.trim() {
                     "off" | "none" => s.translate_key = None,
-                    "" => bad("translate-key is keys like ctrl+alt+t, or off".into()),
+                    "" => bad("translate-key is keys like alt+cmd+t, or off".into()),
                     keys => s.translate_key = Some(keys.to_string()),
                 },
                 "summarize-key" => match value.trim() {
                     "off" | "none" => s.summarize_key = None,
-                    "" => bad("summarize-key is keys like ctrl+alt+s, or off".into()),
+                    "" => bad("summarize-key is keys like alt+cmd+s, or off".into()),
                     keys => s.summarize_key = Some(keys.to_string()),
                 },
+                "apps-off" => s.apps_off = value.split(',').map(str::trim).filter(|a| !a.is_empty()).map(String::from).collect(),
                 "translate-languages" => {
                     let codes: Vec<String> = value.split([',', ' ']).map(str::trim).filter(|c| !c.is_empty()).map(str::to_lowercase).collect();
                     if codes.iter().all(|c| c.len() >= 2 && c.len() <= 8 && c.chars().all(|ch| ch.is_ascii_alphabetic() || ch == '-' || ch == '_')) {
@@ -472,6 +480,10 @@ impl Settings {
                 "local-model" => match crate::local_model::Choice::parse(value) {
                     Ok(choice) => s.local_model = choice,
                     Err(why) => bad(why),
+                },
+                "fix-english-tone" => match crate::fix_english::Tone::parse(value) {
+                    Some(tone) => s.fix_english_tone = tone,
+                    None => bad(format!("fix-english-tone is keep, formal or shorter, not \"{value}\"")),
                 },
                 "fix-english-model" => match crate::fix_english::Model::parse(value) {
                     Some(model) => s.fix_english_model = model,
@@ -690,6 +702,7 @@ mod tests {
         assert_eq!(Settings::parse("translate-key = off").translate_key, None);
         assert!(Settings::parse("").translate_languages.is_empty());
         assert_eq!(Settings::parse("translate-languages = en, SV").translate_languages, ["en", "sv"]);
+        assert_eq!(Settings::parse("apps-off = Ghostty, kitty").apps_off, ["Ghostty", "kitty"]);
         assert_eq!(Settings::parse("translate-languages = en pt-BR").translate_languages, ["en", "pt-br"]);
         assert_eq!(Settings::parse("translate-languages = en, 4").problems.len(), 1);
     }
