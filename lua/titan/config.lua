@@ -1,0 +1,120 @@
+-- setup()'s options, and what they are unless you set them.
+
+local Titand = require("titan.titand")
+
+local M = {}
+
+local defaults = {
+  -- titand's socket; nil: titand's default.
+  socket = nil,
+  -- How to start titand when it isn't running; nil: don't.
+  cmd = Titand.default_cmd(),
+  frame_ms = 16,
+  -- Notices for sessions you aren't looking at.
+  notify = true,
+  -- Opening a session puts its feed and prompt in the session's folder:
+  -- only them on Neovim 0.13 (:bcd), the whole tab before (:tcd). "tab":
+  -- the whole tab always. false: neither.
+  follow_folder = true,
+  -- Pictures a tool hands back (a screenshot, a PNG Claude reads), drawn in
+  -- the feed this many rows tall: Neovim 0.13 in a terminal that shows
+  -- pictures (kitty, Ghostty, Rex). false: only a row saying where it is.
+  pictures = 12,
+  -- The feed's Markdown drawn by Titan when no Markdown plugin draws it
+  -- (render-markdown.nvim draws it when loaded): headings, code, bullets,
+  -- quotes, rules, tables, checkboxes and callouts. "titan": Titan's even
+  -- when a Markdown plugin is loaded, which then draws only your other
+  -- Markdown. false: only Neovim's own highlighting.
+  markdown = true,
+  -- R in the feed (:Titan read): the reply, or the whole conversation, in
+  -- this reader beside Neovim (tmux, Rex, kitty or WezTerm). mddog's `mdd`
+  -- draws real heading sizes, tables, diagrams and math. false: none.
+  reader = "mdd",
+  -- The reader shows the whole conversation, since the last /clear, and
+  -- keeps it whole as replies come; false: R on a reply shows that reply,
+  -- and the reader follows one reply at a time. nil: whole under neorex
+  -- (Rex panes) unless view = "feed", one reply elsewhere.
+  reader_whole = nil,
+  -- Under neorex (https://github.com/alexrlocke/neorex), Neovim's windows
+  -- are Rex panes and it has one tab page: a change Claude asks to make
+  -- opens in panes beside the feed instead of a tab (so do :tab Titan and
+  -- :Titan share), and session lists show
+  -- each row's folder and state in Rex's palette. Pictures aren't drawn
+  -- under neorex, whatever this says. Only when neorex runs
+  -- this Neovim (vim.g.neorex); in kitty, or Neovim alone in Rex, nothing
+  -- changes. false: never.
+  neorex = true,
+  -- Under neorex, a session's pane shows its conversation in mddog, the
+  -- prompt a Neovim pane under it. "feed": the feed, in Neovim, as
+  -- everywhere else (R still opens mddog beside it).
+  view = "mddog",
+  -- :Titan tools downloads mddog's reader (mdd) and neorex, at the versions
+  -- titan.nvim pins, into stdpath("data")/titan/tools, and says where they
+  -- are; nothing else downloads them. The reader uses this mdd before one on
+  -- the PATH. false: :Titan tools downloads nothing either.
+  tools = true,
+  -- Files dropped on the prompt are attached to the next message, not typed
+  -- as paths: a picture as one Claude sees, the rest for it to read. They
+  -- show above the prompt and in its bar; <M-x> removes them. false: pasted as text.
+  drops = true,
+  -- What :Titan and :Titan spaces add to vim.ui.select's options, to open
+  -- their lists as your picker should. nil: with Snacks, your own picker
+  -- layout, whole (as Snacks.picker.files opens), not its small one for
+  -- choices; other pickers as they are.
+  lists = nil,
+  -- An edit Claude asks to make opens before and after in a tab of its own,
+  -- where a, A and d answer it.
+  auto_diff = true,
+  -- How a question is put to you: (prompt, choices, done(choice)). A session
+  -- asking to run a command, and whether to delete a Space. One of your own
+  -- asks both everywhere; with this one, deleting asks in Rex's palette
+  -- under neorex.
+  ask = function(prompt, choices, done)
+    vim.ui.select(choices, {
+      prompt = prompt,
+      format_item = function(c)
+        return c.label
+      end,
+    }, done)
+  end,
+}
+
+-- The options as they are now. `require("titan").config` is this table.
+M.values = defaults
+
+-- The `ask` above, to tell a setup's own from it.
+M.default_ask = defaults.ask
+
+local users = {}
+
+-- `use(values)` now, and again each time setup() changes them.
+function M.apply(use)
+  users[#users + 1] = use
+  use(M.values)
+end
+
+function M.setup(opts)
+  M.values = vim.tbl_extend("force", M.values, opts or {})
+  for _, use in ipairs(users) do
+    use(M.values)
+  end
+end
+
+-- Whether neorex runs this Neovim (its windows are Rex panes), and the
+-- neorex settings are on.
+function M.neorex()
+  return M.values.neorex ~= false and vim.g.neorex == true
+end
+
+-- Whether the reader keeps the whole conversation: `reader_whole`, else
+-- under neorex, where mddog shows the session (not with view = "feed":
+-- the feed is there, and R reads the reply under the cursor).
+function M.reader_whole()
+  local w = M.values.reader_whole
+  if w == nil then
+    return vim.g.neorex == true and M.values.view ~= "feed"
+  end
+  return w == true
+end
+
+return M

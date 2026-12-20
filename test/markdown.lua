@@ -100,19 +100,19 @@ M.own = false
 -- Under neorex, view = "feed" keeps the feed in Neovim instead of mddog.
 local View, Reader = require("titan.view"), require("titan.reader")
 local exe_was, rex_was, block_was = Reader.exe, View.rex, vim.env.REX_BLOCK
-package.loaded.titan = { neorex = function() return true end, config = { view = "mddog" } }
+local Titan = require("titan")
+local config_was = Titan.config
+Titan.config = vim.tbl_extend("force", config_was, { view = "mddog" })
 Reader.exe = function() return "mdd" end
 View.rex = function() return "rex" end
 vim.env.REX_BLOCK, vim.g.neorex = "block:test", true
 check(View.on(), "under neorex, a session shows in mddog")
-package.loaded.titan.config.view = "feed"
+Titan.config.view = "feed"
 check(not View.on(), "with view = \"feed\", in the feed")
-package.loaded.titan, Reader.exe, View.rex, vim.env.REX_BLOCK, vim.g.neorex = nil, exe_was, rex_was, block_was, nil
+Titan.config, Reader.exe, View.rex, vim.env.REX_BLOCK, vim.g.neorex = config_was, exe_was, rex_was, block_was, nil
 
 -- R under neorex: the whole conversation in mddog's view, the reply under
 -- the cursor with view = "feed".
-local Titan = require("titan")
-local config_was = Titan.config
 Titan.config = vim.tbl_extend("force", config_was, { view = "mddog", reader_whole = nil })
 vim.g.neorex = true
 check(Titan._reader_whole(), "under neorex, R reads the whole conversation")
@@ -128,7 +128,7 @@ do
   vim.api.nvim_feedkeys = function(keys) fed[#fed + 1] = keys end
   local prompt = vim.api.nvim_create_buf(false, true)
   local pwin = vim.api.nvim_open_win(prompt, false, { split = "below" })
-  package.loaded.titan = { _state = function() return { feeds = { s1 = { prompt = prompt } } } end }
+  Titan._state().feeds.s1 = { prompt = prompt }
   local rex_was = View.rex
   View.rex = function() return nil end
   View.handoff("s1", ":")
@@ -137,7 +137,7 @@ do
   View.handoff("s1", "i")
   vim.wait(200, function() return #fed > 1 end)
   check(fed[2] == vim.keycode("<C-\\><C-n>GA"), "and i types at the prompt's end")
-  vim.api.nvim_feedkeys, View.rex, package.loaded.titan = feed_was, rex_was, nil
+  vim.api.nvim_feedkeys, View.rex, Titan._state().feeds.s1 = feed_was, rex_was, nil
   vim.api.nvim_win_close(pwin, true)
   check(View.handoff_cmd("s1") == nil or View.handoff_cmd("s1"):find("handoff('s1', '$1')", 1, true) ~= nil, "mddog is told how to hand them back: " .. tostring(View.handoff_cmd("s1")))
 end

@@ -15,6 +15,9 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use titan_core::ClaudeHome;
+use titan_core::accounts::Accounts;
+use titan_core::agentd::{Id, end_if_idle};
+use titan_core::state::SavedAgent;
 use titan_core::worktree::Worktree;
 
 use crate::host::{Host, Kind, Start};
@@ -141,6 +144,22 @@ fn checkout(space: &Space) -> Option<&Worktree> {
     space.worktree.as_ref().filter(|w| w.exists())
 }
 
+/// The Claude folder a Space runs under: its project's account's, wherever
+/// its worktree is. None with no accounts configured.
+fn space_home(accounts: &Accounts, space: &Space) -> Option<ClaudeHome> {
+    accounts.for_folder(Path::new(&space.project)).map(|a| a.home())
+}
+
+/// Trusting the project covers its worktree.
+fn trust_worktree(home: &ClaudeHome, tree: &Worktree) {
+    if home.is_trusted(Path::new(&tree.repository)) && !home.is_trusted(Path::new(&tree.path)) {
+        let _ = home.trust(Path::new(&tree.path));
+    }
+}
+
+/// How long titan-agentd has to tell of a session, and then to end it.
+const END_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// `git` in `dir`: what it printed, or why it couldn't.
 fn git(dir: &Path, args: &[&str]) -> String {
     match Command::new("git").args(args).current_dir(dir).env("NO_COLOR", "1").output() {
@@ -220,11 +239,6 @@ impl Host {
         self.spaces.name_free(name)?;
         let branch = branch_for(name);
         let tree = Worktree::create(&project, &branch, "HEAD").map_err(|e| format!("Couldn't make the Space's worktree: {e}"))?;
-        // Trusting the project covers its worktree.
-        let home = titan_core::accounts::Accounts::load().for_folder(Path::new(&project)).map(|a| a.home()).unwrap_or_else(ClaudeHome::current);
-        if home.is_trusted(Path::new(&tree.repository)) && !home.is_trusted(Path::new(&tree.path)) {
-            let _ = home.trust(Path::new(&tree.path));
-        }
         let space = self.spaces.create(name, goal, &project)?;
         space.worktree = Some(tree);
         let id = space.id.clone();
@@ -250,8 +264,20 @@ impl Host {
             let at = space.worktree.as_ref().map(|w| w.path.clone()).unwrap_or_else(|| "its worktree".into());
             format!("{at} is gone, so this Space's session can't start there.")
         })?;
-        let home = titan_core::accounts::Accounts::load().for_folder(Path::new(&tree.path)).map(|a| a.home()).unwrap_or_else(ClaudeHome::current);
-        let resume = resume.filter(|c| titan_core::transcript::find(c, Path::new(&tree.path), &home).is_some());
+        let accounts = Accounts::load();
+        let home = space_home(&accounts, &space).unwrap_or_else(ClaudeHome::current);
+        let mut said = None;
+        let resume = match resume {
+            Some(c) => {
+                let carried = accounts
+                    .carry(&c, Path::new(&tree.path), &home, None)
+                    .map_err(|e| format!("Couldn't copy this Space's conversation to {}, the Claude folder of its project's account: {e}", home.root.display()))?;
+                said = carried.notice(&home);
+                carried.found().then_some(c)
+            }
+            None => None,
+        };
+        trust_worktree(&home, tree);
         let brief = resume.is_none().then(|| brief(&space.name, &space.goal, &space.project, &tree.branch));
         let key = self.start_session(Start {
             cwd: PathBuf::from(&tree.path),
@@ -264,11 +290,54 @@ impl Host {
             resume,
             kind: Kind::SpaceAgent,
         });
+        if let Some(said) = said
+            && let Some(hosted) = self.sessions.iter_mut().find(|h| h.key == key)
+        {
+            hosted.session.notice(said);
+        }
         if let Some(s) = self.spaces.space_mut(id) {
             s.agent = Some(key.clone());
         }
         self.save_spaces();
         Ok(key)
+    }
+
+    /// How a saved session comes back: the Claude folder it runs under, and
+    /// its process in titan-agentd to attach to. A Space's, saved under
+    /// another account than its project's (as before titand went by the
+    /// project), moves to the right one with its conversation. One at work
+    /// is left to it, and moves another time. With them, what to say in its
+    /// feed: it couldn't move, or there are two versions of it.
+    pub(crate) fn comes_back(&self, agent: &SavedAgent, saved: ClaudeHome) -> (ClaudeHome, Option<Id>, Option<String>) {
+        let running = agent.daemon_id.as_deref().and_then(Id::parse);
+        let accounts = Accounts::load();
+        let Some(space) = self.spaces.of_agent(&agent.key) else { return (saved, running, None) };
+        let (Some(home), Some(cwd)) = (space_home(&accounts, space).filter(|h| h.root != saved.root), agent.cwd.as_deref().map(Path::new)) else {
+            return (saved, running, None);
+        };
+        if let (Some(id), Some(daemon)) = (running, &self.opts.daemon) {
+            // Only its process has what no transcript does.
+            let written = agent.conversation.as_ref().is_some_and(|c| titan_core::transcript::find(c, cwd, &saved).is_some());
+            if !written || !end_if_idle(&daemon.socket, id, END_WAIT) {
+                eprintln!("titand: Space \"{}\" is at work, so it stays under {} until titand next starts with it idle", space.name, saved.root.display());
+                return (saved, running, None);
+            }
+        }
+        let mut said = None;
+        if let Some(c) = &agent.conversation {
+            match accounts.carry(c, cwd, &home, Some(&saved)) {
+                Ok(carried) => said = carried.notice(&home),
+                Err(e) => {
+                    let why = format!("This Space still runs under {}: its conversation couldn't be copied to {}, the Claude folder of its project's account: {e}", saved.root.display(), home.root.display());
+                    eprintln!("titand: {why}");
+                    return (saved, None, Some(why));
+                }
+            }
+        }
+        if let Some(tree) = checkout(space) {
+            trust_worktree(&home, tree);
+        }
+        (home, None, said)
     }
 
     /// Space `id` no longer listed. Its session stays open, no longer a

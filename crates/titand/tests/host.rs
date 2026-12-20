@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use titan_core::ClaudeHome;
+use titan_core::agentd::client::DaemonClient;
 use titan_core::state::{SavedAgent, SavedRole, SavedSession, SavedState};
 use titand::host::{Host, Options};
 
@@ -26,8 +27,20 @@ fn claude_dir() -> PathBuf {
         // SAFETY: set once, before any session starts.
         unsafe {
             std::env::set_var("CLAUDE_CONFIG_DIR", &dir);
-            // No accounts from the person's config.
+            // None of the person's accounts: two of the tests' own, the
+            // first every folder's but the `owned` projects.
             std::env::set_var("TITAN_GPUI_SCRIPT", "1");
+            let owned: Vec<String> = OWNED.iter().map(|name| owned_dir(name).join("project").to_string_lossy().into_owned()).collect();
+            let config = format!("claude-account = Main, {}\nclaude-account = Other, {}, {}\n", dir.display(), other_dir().display(), owned.join(", "));
+            std::fs::write(dir.join("titan-config"), config).unwrap();
+            std::env::set_var("TITAN_GPUI_CONFIG", dir.join("titan-config"));
+            // Trusted there once, beside their worktrees, so titand has only
+            // one test's to add to that file: two at once would lose one.
+            let _ = std::fs::remove_dir_all(other_dir());
+            for name in OWNED {
+                let folder = owned_dir(name);
+                ClaudeHome::at(other_dir()).trust(&if name == "reopened" { folder.join("project") } else { folder }).unwrap();
+            }
             // Nothing written in the person's own support folder.
             std::env::set_var("TITAN_GPUI_SUPPORT_DIR", dir.join("support"));
         }
@@ -35,22 +48,54 @@ fn claude_dir() -> PathBuf {
     dir
 }
 
+/// The tests whose project the second account owns, by its real path.
+const OWNED: [&str; 8] = ["made", "reopened", "restored", "blocked", "split", "idle", "busy", "right"];
+
+fn owned_dir(name: &str) -> PathBuf {
+    // Short: a socket's path is at most 104 bytes.
+    std::fs::canonicalize("/tmp").unwrap().join(format!("titand-{name}-{}", std::process::id()))
+}
+
+/// The second account's Claude folder.
+fn other_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("titand-claude-other-{}", std::process::id()))
+}
+
+/// One config file for every test: trusted one at a time.
+static TRUST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct T {
     dir: PathBuf,
     project: PathBuf,
 }
 
+impl Drop for T {
+    /// The owned ones are in /tmp, which nothing else clears soon.
+    fn drop(&mut self) {
+        if self.dir.starts_with(std::fs::canonicalize("/tmp").unwrap()) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
 impl T {
     fn new(name: &str) -> Self {
-        let claude = claude_dir();
-        let dir = std::env::temp_dir().join(format!("titand-{name}-{}", std::process::id()));
+        let t = Self::at(std::env::temp_dir().join(format!("titand-{name}-{}", std::process::id())));
+        trust(&claude_dir(), &t.project);
+        t
+    }
+
+    /// One whose project is the second account's.
+    fn owned(name: &str) -> Self {
+        claude_dir();
+        assert!(OWNED.contains(&name));
+        Self::at(owned_dir(name))
+    }
+
+    fn at(dir: PathBuf) -> Self {
         let _ = std::fs::remove_dir_all(&dir);
         let project = dir.join("project");
         std::fs::create_dir_all(&project).unwrap();
-        // One config file for every test: trusted one at a time.
-        static TRUST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _held = TRUST.lock().unwrap_or_else(|e| e.into_inner());
-        ClaudeHome::at(&claude).trust(&project).unwrap();
         Self { dir, project }
     }
 
@@ -578,6 +623,294 @@ fn a_space_works_in_a_worktree_of_its_own() {
     host.command(1, &json!({ "op": "delete_space", "req": 7, "space": space }));
     let twice = c.until(&mut host, 5., "deleting it again", |v| v["req"] == 7);
     assert_eq!(twice["type"], "error");
+}
+
+/// A Space of `t`'s project whose session was started before titand went by
+/// the project: under the first account, whose folder has the conversation.
+struct OldSpace {
+    tree: PathBuf,
+    key: String,
+    conversation: String,
+}
+
+impl OldSpace {
+    fn new(t: &T, name: &str, opts: Options) -> Self {
+        commit_project(t);
+        let tree = t.dir.join("project.worktrees/space-old");
+        git(&t.project, &["worktree", "add", "-q", "-b", "space/old", &tree.to_string_lossy()]);
+        let conversation = format!("conv-{name}-{}", std::process::id());
+        let mut opts = opts;
+        opts.env.extend([("FAKE_SESSION".into(), conversation.clone()), ("FAKE_TRANSCRIPT".into(), "1".into())]);
+        trust(&claude_dir(), &tree);
+        let mut host = Host::new(opts);
+        let mut c = client(&mut host, 1);
+        // A plain session in the worktree goes by that folder: the first account.
+        let key = host.create(tree.clone(), Some("Space: Old".into()), Some("remember this"));
+        c.until(&mut host, 15., "turn_ended", |v| v["event"] == "turn_ended");
+        host.shutdown();
+        let space = json!({ "id": "old", "name": "Old", "goal": "g", "project": t.project, "agent": key, "conversation": conversation, "direct": true,
+            "worktree": { "path": tree, "branch": "space/old", "repository": t.project, "base": "HEAD", "madeBranch": true } });
+        let old = Self { tree, key, conversation };
+        std::fs::write(t.dir.join("titand/spaces.json"), json!({ "spaces": [space] }).to_string()).unwrap();
+        assert_eq!(starts(t)[0].0, claude_dir().to_string_lossy());
+        // What Claude Code keeps beside a transcript.
+        let beside = old.transcript(&claude_dir()).with_extension("").join("subagents");
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(beside.join("agent-1.jsonl"), "{}\n").unwrap();
+        old
+    }
+
+    fn transcript(&self, home: &Path) -> PathBuf {
+        let slug: String = self.tree.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+        home.join("projects").join(slug).join(format!("{}.jsonl", self.conversation))
+    }
+
+    /// Its whole conversation is in the second account's folder, and still in the first's.
+    fn is_carried(&self) {
+        let (from, to) = (self.transcript(&claude_dir()), self.transcript(&other_dir()));
+        let (was, now) = (std::fs::read_to_string(&from).expect("the first account's copy is gone"), std::fs::read_to_string(&to).expect("not copied"));
+        assert!(was.contains("remember this") && now.starts_with(&was), "{now}");
+        assert!(to.with_extension("").join("subagents/agent-1.jsonl").is_file(), "without its subagents");
+    }
+}
+
+fn trust(home: &Path, folder: &Path) {
+    let _held = TRUST.lock().unwrap_or_else(|e| e.into_inner());
+    ClaudeHome::at(home).trust(folder).unwrap();
+}
+
+fn commit_project(t: &T) {
+    git(&t.project, &["init", "-q", "-b", "main"]);
+    git(&t.project, &["commit", "-q", "--allow-empty", "-m", "start"]);
+}
+
+/// Each Claude started in `t`: its Claude folder, and the conversation it resumed.
+fn starts(t: &T) -> Vec<(String, Option<String>)> {
+    let log = std::fs::read_to_string(t.dir.join("log.jsonl")).unwrap_or_default();
+    log.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok().filter(|v| v["argv"].is_array()))
+        .map(|v| {
+            let argv: Vec<&str> = v["argv"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            (v["config"].as_str().unwrap_or_default().to_string(), argv.iter().position(|a| *a == "--resume").map(|i| argv[i + 1].to_string()))
+        })
+        .collect()
+}
+
+/// `key` says `text` and is answered.
+fn say(host: &mut Host, c: &mut Client, key: &str, text: &str) {
+    c.mark();
+    host.command(1, &json!({ "op": "open", "session": key }));
+    host.command(1, &json!({ "op": "send", "session": key, "text": text }));
+    c.until(host, 15., &format!("the answer to {text}"), |v| v["event"] == "turn_ended" && v["session"] == json!(key));
+}
+
+/// titan-agentd, in this process, and a connection to it.
+fn agentd(t: &T) -> std::sync::Arc<DaemonClient> {
+    let socket = t.dir.join("d.sock");
+    let at = socket.clone();
+    std::thread::spawn(move || titan_core::agentd::server::run_with(&at, Duration::from_secs(600)));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        assert!(Instant::now() < deadline, "no daemon at {}", socket.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    connect(t)
+}
+
+fn connect(t: &T) -> std::sync::Arc<DaemonClient> {
+    std::sync::Arc::new(DaemonClient::new(t.dir.join("d.sock"), None))
+}
+
+fn running(daemon: &std::sync::Arc<DaemonClient>) -> Vec<i32> {
+    daemon.list().iter().filter(|s| s.running).filter_map(|s| s.pid).collect()
+}
+
+#[test]
+fn a_new_space_runs_as_its_projects_account() {
+    let t = T::owned("made");
+    commit_project(&t);
+    let mut host = Host::new(t.opts());
+    let mut c = client(&mut host, 1);
+    host.command(1, &json!({ "op": "new_space", "req": 1, "name": "Mine", "goal": "g", "folder": t.project }));
+    let made = c.until(&mut host, 10., "the Space made", |v| v["type"] == "created" || v["type"] == "error");
+    assert_eq!(made["type"], "created", "{made}");
+    c.until(&mut host, 15., "its answer to the brief", |v| v["event"] == "turn_ended");
+    // Its worktree is beside the project, in no account's folder.
+    assert!(!Path::new(made["cwd"].as_str().unwrap()).starts_with(&t.project));
+    assert_eq!(starts(&t), [(other_dir().to_string_lossy().into_owned(), None)]);
+}
+
+#[test]
+fn a_space_reopened_takes_its_conversation_to_its_projects_account() {
+    let t = T::owned("reopened");
+    let old = OldSpace::new(&t, "reopened", t.opts());
+    // Its session was ended, so the Space is opened again.
+    std::fs::remove_file(t.dir.join("titand/state.json")).unwrap();
+    let mut host = Host::new(t.opts());
+    let mut c = client(&mut host, 1);
+    host.command(1, &json!({ "op": "open_space", "space": "old" }));
+    let key = c.until(&mut host, 10., "the session", |v| v["type"] == "created")["session"].as_str().unwrap().to_string();
+    say(&mut host, &mut c, &key, "go on");
+    assert_eq!(starts(&t)[1..], [(other_dir().to_string_lossy().into_owned(), Some(old.conversation.clone()))]);
+    assert!(c.seen.iter().any(|v| v.to_string().contains("remember this")), "its history shows");
+    old.is_carried();
+}
+
+#[test]
+fn a_saved_space_session_moves_to_its_projects_account() {
+    let t = T::owned("restored");
+    let old = OldSpace::new(&t, "restored", t.opts());
+    let mut host = Host::new(t.opts());
+    let mut c = client(&mut host, 1);
+    say(&mut host, &mut c, &old.key, "go on");
+    assert_eq!(starts(&t)[1..], [(other_dir().to_string_lossy().into_owned(), Some(old.conversation.clone()))]);
+    assert!(c.seen.iter().any(|v| v.to_string().contains("remember this")), "its history shows");
+    old.is_carried();
+    host.shutdown();
+    let saved: Value = serde_json::from_slice(&std::fs::read(t.dir.join("titand/state.json")).unwrap()).unwrap();
+    assert_eq!(saved["sessions"][0]["homeRoot"], json!(other_dir()), "{saved:#}");
+}
+
+#[test]
+fn a_space_whose_conversation_cant_be_copied_says_so() {
+    let t = T::owned("blocked");
+    let old = OldSpace::new(&t, "blocked", t.opts());
+    let folder = old.transcript(&other_dir()).parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    std::fs::write(&folder, "in the way").unwrap();
+    // Saved: it stays where its conversation is, and its feed says why.
+    let mut host = Host::new(t.opts());
+    let mut c = client(&mut host, 1);
+    host.command(1, &json!({ "op": "open", "session": old.key }));
+    c.until(&mut host, 5., "why, in its feed", |v| v.to_string().contains("conversation couldn't be copied"));
+    say(&mut host, &mut c, &old.key, "go on");
+    assert_eq!(starts(&t)[1..], [(claude_dir().to_string_lossy().into_owned(), Some(old.conversation.clone()))]);
+    // Ended and opened again: an error, not a new conversation.
+    host.command(1, &json!({ "op": "end", "session": old.key }));
+    c.mark();
+    host.command(1, &json!({ "op": "open_space", "req": 2, "space": "old" }));
+    let said = c.until(&mut host, 5., "the error", |v| v["type"] == "created" || v["type"] == "error");
+    assert!(said["type"] == "error" && said["error"].as_str().unwrap().contains("Couldn't copy"), "{said}");
+    assert_eq!(starts(&t).len(), 2);
+}
+
+#[test]
+fn a_space_with_two_versions_of_its_conversation_says_so() {
+    let t = T::owned("split");
+    let old = OldSpace::new(&t, "split", t.opts());
+    let (from, to) = (old.transcript(&claude_dir()), old.transcript(&other_dir()));
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    let theirs = r#"{"type":"user","uuid":"o1","message":{"role":"user","content":"said as the other"}}"#.to_string() + "\n";
+    std::fs::write(&to, &theirs).unwrap();
+    let before = std::fs::read(&from).unwrap();
+    let says = |v: &Value| v.to_string().contains("two versions") && v.to_string().contains(&*from.to_string_lossy());
+    // Saved, then ended and opened again.
+    let mut host = Host::new(t.opts());
+    let mut c = client(&mut host, 1);
+    host.command(1, &json!({ "op": "open", "session": old.key }));
+    c.until(&mut host, 5., "the two versions, in its feed", says);
+    say(&mut host, &mut c, &old.key, "go on");
+    host.command(1, &json!({ "op": "end", "session": old.key }));
+    c.mark();
+    host.command(1, &json!({ "op": "open_space", "space": "old" }));
+    let key = c.until(&mut host, 5., "the session", |v| v["type"] == "created")["session"].as_str().unwrap().to_string();
+    host.command(1, &json!({ "op": "open", "session": key }));
+    c.until(&mut host, 5., "the two versions again", says);
+    assert_eq!(starts(&t)[1..], [(other_dir().to_string_lossy().into_owned(), Some(old.conversation.clone()))]);
+    assert_eq!(std::fs::read(&from).unwrap(), before, "the first account's is as it was");
+    assert!(std::fs::read_to_string(&to).unwrap().starts_with(&theirs), "and so is the other's, gone on from");
+}
+
+#[test]
+fn an_idle_space_kept_by_agentd_is_ended_and_moves() {
+    let t = T::owned("idle");
+    let daemon = agentd(&t);
+    let with = |daemon: &std::sync::Arc<DaemonClient>| Options { daemon: Some(daemon.clone()), ..t.opts() };
+    let old = OldSpace::new(&t, "idle", with(&daemon));
+    daemon.disconnect();
+    let watch = connect(&t);
+    let before = running(&watch);
+    assert_eq!(before.len(), 1, "titan-agentd kept it");
+
+    let daemon = connect(&t);
+    let mut host = Host::new(with(&daemon));
+    assert!(running(&watch).is_empty(), "the old account's process is gone before the new one's starts");
+    let mut c = client(&mut host, 1);
+    say(&mut host, &mut c, &old.key, "go on");
+    assert_eq!(starts(&t)[1..], [(other_dir().to_string_lossy().into_owned(), Some(old.conversation.clone()))]);
+    old.is_carried();
+    let after = running(&watch);
+    assert!(after.len() == 1 && after != before, "{before:?} then {after:?}");
+
+    // On the right account now, it stays: the next titand attaches to it.
+    host.shutdown();
+    daemon.disconnect();
+    let mut host = Host::new(with(&connect(&t)));
+    let mut c = client(&mut host, 1);
+    say(&mut host, &mut c, &old.key, "and again");
+    assert_eq!((running(&watch), starts(&t).len()), (after, 2));
+    host.command(1, &json!({ "op": "end", "session": old.key }));
+}
+
+#[test]
+fn a_space_in_a_turn_finishes_it_before_it_moves() {
+    let t = T::owned("busy");
+    let daemon = agentd(&t);
+    let with = |daemon: &std::sync::Arc<DaemonClient>| {
+        let mut opts = Options { daemon: Some(daemon.clone()), ..t.opts() };
+        opts.env.retain(|(k, _)| k != "FAKE_DELAY");
+        opts.env.push(("FAKE_DELAY".into(), "2000".into()));
+        opts
+    };
+    let old = OldSpace::new(&t, "busy", with(&daemon));
+    daemon.disconnect();
+    // A turn is running when titand goes.
+    let daemon = connect(&t);
+    let before = running(&daemon);
+    let id = daemon.list()[0].id;
+    let line = json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": "long work" }] } });
+    daemon.send(titan_core::agentd::wire::Message::Input { id, data: format!("{line}\n").into_bytes() });
+    while !daemon.list()[0].working {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let mut host = Host::new(with(&daemon));
+    let mut c = client(&mut host, 1);
+    host.command(1, &json!({ "op": "open", "session": old.key }));
+    c.until(&mut host, 15., "the turn's reply", |v| v.to_string().contains("reply to long work"));
+    assert_eq!((running(&daemon), starts(&t).len()), (before, 1), "the turn went on in its own process");
+    c.until(&mut host, 15., "its end", |v| v["event"] == "turn_ended");
+    host.shutdown();
+    daemon.disconnect();
+
+    // Idle at the next start: it moves, with that turn too.
+    let daemon = connect(&t);
+    let mut host = Host::new(with(&daemon));
+    let mut c = client(&mut host, 1);
+    say(&mut host, &mut c, &old.key, "go on");
+    assert_eq!(starts(&t)[1..], [(other_dir().to_string_lossy().into_owned(), Some(old.conversation.clone()))]);
+    assert!(std::fs::read_to_string(old.transcript(&other_dir())).unwrap().contains("reply to long work"));
+    host.command(1, &json!({ "op": "end", "session": old.key }));
+}
+
+#[test]
+fn a_space_on_the_right_account_stays_as_it_is() {
+    let t = T::owned("right");
+    let old = OldSpace::new(&t, "right", t.opts());
+    // As one made while its account was right: saved there, its conversation only there.
+    let (from, to) = (old.transcript(&claude_dir()), old.transcript(&other_dir()));
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::rename(&from, &to).unwrap();
+    let file = t.dir.join("titand/state.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["sessions"][0]["homeRoot"] = json!(other_dir());
+    saved["sessions"][0]["configDirOverride"] = json!(other_dir());
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let mut host = Host::new(t.opts());
+    let mut c = client(&mut host, 1);
+    say(&mut host, &mut c, &old.key, "go on");
+    assert_eq!(starts(&t)[1..], [(other_dir().to_string_lossy().into_owned(), Some(old.conversation.clone()))]);
+    assert!(!from.exists(), "nothing written in the other account's folder");
 }
 
 

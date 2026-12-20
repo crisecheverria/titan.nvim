@@ -3,8 +3,23 @@
 # against it, headless. `run.sh flood` floods a turn to measure the feed.
 set -e
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/.." && pwd)
-# Titan's own Markdown style, on its own.
-[ "$1" = flood ] || nvim --headless -u NONE -l "$here/markdown.lua"
+# How the modules are layered and that breaking it is caught, the public
+# functions, options and keys,
+# what a reply arriving costs, what is downloaded, the reader in each terminal,
+# Titan's own Markdown style, what :Titan end asks, where the rest is
+# asked, and what neorex's own vim.ui doesn't take, each on its own.
+if [ "$1" != flood ]; then
+  nvim --headless -u NONE -l "$here/architecture.lua"
+  nvim --headless -u NONE -l "$here/architecture_breaks.lua"
+  nvim --headless -u NONE -l "$here/api.lua"
+  nvim --headless -u NONE -l "$here/work.lua"
+  nvim --headless -u NONE -l "$here/tools.lua"
+  nvim --headless -u NONE -l "$here/reader.lua"
+  nvim --headless -u NONE -l "$here/markdown.lua"
+  nvim --headless -u NONE -l "$here/end.lua"
+  nvim --headless -u NONE -l "$here/palette.lua"
+  nvim --headless -u NONE -l "$here/neorex.lua"
+fi
 w=$(mktemp -d /tmp/titan-nvim.XXXX); w=$(cd "$w" && pwd -P)
 mkdir -p "$w/claude" "$w/project" "$w/support" "$w/mcp"
 printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}' "$w/project" > "$w/claude/.claude.json"

@@ -427,6 +427,22 @@ fn an_untrusted_folder_asks_before_starting() {
 }
 
 #[test]
+fn what_is_said_before_the_history_shows_goes_after_it() {
+    let mut h = harness_with("said", "turns", 0, false, Some("abc-124"));
+    let project = std::fs::canonicalize(h.session.cwd.clone().unwrap()).unwrap();
+    let slug: String = project.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let folder = h.session.home.projects_dir().join(slug);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("abc-124.jsonl"), r#"{"type":"user","message":{"role":"user","content":"fix the build"}}"#).unwrap();
+    // A Space's agent, told of another version while it waits for trust.
+    h.session.start(false);
+    h.session.notice("two versions");
+    h.session.trust_and_start();
+    assert!(h.until(10., |s| s.items.iter().any(|i| matches!(&i.kind, ItemKind::User(t) if t == "fix the build"))), "its history shows");
+    assert!(matches!(&h.session.items.last().unwrap().kind, ItemKind::Notice(t) if t == "two versions"));
+}
+
+#[test]
 fn resuming_shows_the_transcript_and_resumes_it() {
     let mut h = harness_with("resume", "turns", 0, true, Some("abc-123"));
     let project = std::fs::canonicalize(h.session.cwd.clone().unwrap()).unwrap();

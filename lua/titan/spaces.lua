@@ -1,0 +1,218 @@
+-- Spaces: a name, a goal, a project, and a session doing the work in a
+-- worktree of its own, on the branch space/<name>.
+
+local Ask = require("titan.ask")
+local Client = require("titan.client")
+local List = require("titan.list")
+local Panel = require("titan.panel")
+local Sessions = require("titan.sessions")
+local State = require("titan.state")
+
+local S = {}
+
+local function space_label(sp)
+  local mark = sp.needs_you and "⚑" or sp.state == "working" and "…" or sp.gone and "✗" or " "
+  local state = sp.gone and "worktree gone" or sp.needs_you and "needs you" or sp.state or "not running"
+  return ("%s %s  ·  %s  ·  %s"):format(mark, sp.name, state, sp.goal or "")
+end
+
+-- The Spaces list's options: in Rex's palette (neorex), the name on top,
+-- the goal under it, the state at the far end.
+local function space_opts(prompt)
+  return Ask.list_opts({
+    prompt = prompt,
+    format_item = space_label,
+    rex = {
+      title = function(sp)
+        local mark = sp.needs_you and "⚑ " or sp.gone and "✗ " or ""
+        return mark .. sp.name
+      end,
+      subtitle = function(sp)
+        return (sp.goal or "") ~= "" and sp.goal or nil
+      end,
+      detail = function(sp)
+        return sp.gone and "worktree gone" or sp.needs_you and "needs you" or sp.state or "not running"
+      end,
+    },
+  })
+end
+
+function S.open_space(id)
+  Client:request({ op = "open_space", space = id }, function(m)
+    if m.type == "created" then
+      Sessions.open(m.session, m.cwd)
+    end
+  end)
+end
+
+local function space_by(id)
+  for _, sp in ipairs(State.spaces) do
+    if sp.id == id then
+      return sp
+    end
+  end
+end
+
+-- The Space whose agent is in view.
+local function space_in_view()
+  local feed = List.current_feed()
+  if not feed then
+    return nil
+  end
+  for _, sp in ipairs(State.spaces) do
+    if sp.agent == feed.key then
+      return sp
+    end
+  end
+end
+
+local boards = {} -- a Space's name -> its board: the panel, and the Space's id
+
+local function board_of(id, name)
+  if not boards[name] then
+    local board = {}
+    local keys = {
+      r = function()
+        S.board(board.id)
+      end,
+      o = function()
+        S.open_space(board.id)
+      end,
+    }
+    board.panel = Panel.new("titan://board/" .. name, "titanboard", keys)
+    boards[name] = board
+  end
+  boards[name].id = id
+  return boards[name].panel
+end
+
+-- Where the work stands in Space `id`, in a buffer of its own: its goal,
+-- what's committed on its branch, what isn't yet, and the change since it
+-- started. r reads it again, o opens the Space's session, q closes it.
+function S.board(id)
+  if not id or id == "" then
+    local sp = space_in_view()
+    if sp then
+      id = sp.id
+    else
+      return S.spaces("board")
+    end
+  end
+  local sp = space_by(id)
+  local panel = board_of(id, (sp and sp.name) or id)
+  panel:show()
+  panel:fill({ "Reading where the work stands…" })
+  Client:request({ op = "board", space = id }, function(m)
+    if m.type ~= "board" then
+      return panel:fill({ "Titan: " .. (m.error or "no board") })
+    end
+    local keys = "r again · o its session · q close"
+    local lines = { ("# Space: %s   (%s)"):format(m.name or "?", keys), (m.checkout or "") .. (m.branch and ("  ·  " .. m.branch) or ""), "" }
+    for _, part in ipairs(m.sections or {}) do
+      lines[#lines + 1] = "## " .. part.title
+      vim.list_extend(lines, vim.split(part.text or "", "\n", { plain = true }))
+      lines[#lines + 1] = ""
+    end
+    panel:fill(lines)
+  end)
+end
+
+
+-- The Spaces picker; `then_board` shows the chosen one's board instead of
+-- its agent.
+function S.spaces(then_board)
+  if #State.spaces == 0 then
+    return vim.notify("Titan: no Spaces yet. :Titan space makes one.")
+  end
+  Ask.choose(State.spaces, space_opts("Titan Spaces"), function(sp)
+    if not sp then
+      return
+    end
+    if then_board == "board" then
+      S.board(sp.id)
+    else
+      S.open_space(sp.id)
+    end
+  end)
+end
+
+-- A Space no longer used, out of the list after you say so: just the
+-- entry, or its worktree too (its session ends, what isn't committed there
+-- is lost, its branch keeps its commits). `id` nil: picked from the list.
+function S.delete_space(id)
+  local function delete(sp)
+    local choices = {
+      {
+        key = "keep",
+        label = "Delete the Space, keep its worktree and session",
+        short = "Delete the Space only",
+        note = "Keeps its worktree and session",
+      },
+    }
+    if sp.checkout and not sp.gone then
+      table.insert(choices, {
+        key = "tree",
+        label = ("Delete the Space and its worktree %s (its session ends, uncommitted changes are lost, %s keeps its commits)"):format(sp.checkout, sp.branch or "its branch"),
+        short = "Delete it and its worktree, uncommitted changes lost",
+        -- The path last: the palette cuts a long line's end.
+        note = ("Ends its session, %s keeps its commits · %s"):format(sp.branch or "its branch", vim.fn.fnamemodify(sp.checkout, ":~")),
+      })
+    end
+    table.insert(choices, { key = "no", label = "Don't delete" })
+    Ask.confirm(("Titan · Delete Space %s?"):format(sp.name), choices, function(choice)
+      if not choice or choice.key == "no" then
+        return
+      end
+      Client:request({ op = "delete_space", space = sp.id, worktree = choice.key == "tree" }, function(m)
+        if m.type == "deleted" then
+          vim.notify(("Titan: Space %s deleted"):format(sp.name))
+        else
+          vim.notify("Titan: " .. (m.error or "couldn't delete the Space"), vim.log.levels.ERROR)
+        end
+      end)
+    end)
+  end
+  if id then
+    local sp = space_by(id)
+    if not sp then
+      return vim.notify("Titan: no such Space", vim.log.levels.ERROR)
+    end
+    return delete(sp)
+  end
+  if #State.spaces == 0 then
+    return vim.notify("Titan: no Spaces yet.")
+  end
+  Ask.choose(State.spaces, space_opts("Titan · Delete which Space?"), function(sp)
+    if sp then
+      delete(sp)
+    end
+  end)
+end
+
+-- A new Space: its worktree of the project on space/<name>, and its agent,
+-- briefed, there.
+function S.new_space()
+  Ask.type_in({ prompt = "Space name: " }, function(name)
+    if not name or name == "" then
+      return
+    end
+    Ask.type_in({ prompt = "Its goal: " }, function(goal)
+      if not goal or goal == "" then
+        return
+      end
+      Ask.type_in({ prompt = "Project folder: ", default = vim.fn.getcwd(), completion = "dir" }, function(folder)
+        if not folder or folder == "" then
+          return
+        end
+        folder = vim.fn.fnamemodify(vim.fn.expand(folder), ":p"):gsub("/$", "")
+        Client:request({ op = "new_space", name = name, goal = goal, folder = folder }, function(m)
+          if m.type == "created" then
+            Sessions.open(m.session, m.cwd)
+          end
+        end)
+      end)
+    end)
+  end)
+end
+
+return S

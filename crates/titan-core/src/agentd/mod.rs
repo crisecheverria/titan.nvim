@@ -8,9 +8,11 @@
 //! (`state::SavedAgent`) and attaches with `AgentSession::reattach`.
 
 pub mod client;
+pub mod idle;
 pub mod server;
 pub mod wire;
 
+pub use idle::end_if_idle;
 pub use wire::Id;
 
 /// An ISO 8601 time as Claude writes it (`2026-11-19T10:00:00.123Z`), in

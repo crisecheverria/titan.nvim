@@ -9,10 +9,15 @@
 -- the window scrolls. A picture not wholly in view is hidden, never drawn
 -- over another window.
 
+local Config = require("titan.config")
+
 local P = {}
 
 -- Screen rows a picture takes; false: none drawn.
-P.rows = 12
+Config.apply(function(config)
+  local rows = config.pictures
+  P.rows = (rows == true and 12) or (type(rows) == "number" and rows > 0 and rows) or false
+end)
 
 -- Whether pictures can be drawn here: asked of the terminal once, when the
 -- first picture comes.

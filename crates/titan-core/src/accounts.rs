@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use crate::home::ClaudeHome;
 use crate::paths::home_dir;
 use crate::session_tools::Past;
+use crate::transcript::Carried;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
@@ -137,6 +138,15 @@ impl Accounts {
             }
         }
         homes
+    }
+
+    /// Conversation `id` of the folder `cwd` in `home`, copied there from
+    /// another account's Claude folder (or `saved`, the one it last ran
+    /// under) when one of them has it, or more of it (`transcript::carry`).
+    pub fn carry(&self, id: &str, cwd: &Path, home: &ClaudeHome, saved: Option<&ClaudeHome>) -> std::io::Result<Carried> {
+        let mut homes = if self.accounts.is_empty() { Vec::new() } else { self.homes() };
+        homes.extend(saved.cloned());
+        crate::transcript::carry(id, cwd, &homes, home)
     }
 
     /// The folder to resume a past session under: its owner's, with the

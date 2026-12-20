@@ -1,11 +1,15 @@
 -- Claude's questions (AskUserQuestion), put to the person one at a time
--- with vim.ui.select, so whatever picker Neovim has is the one that asks.
+-- with vim.ui.select, so whatever picker Neovim has is the one that asks;
+-- never Rex's palette, even when neorex has put it there (own_ui.lua).
 --
 -- A question with one pick is a list of its options and "Something else…",
 -- which takes the person's own words. One with several picks is the same
 -- list asked again after each pick, marking what is picked, until "Done".
 -- One with no options is typed. Leaving any of them answers nothing: the
 -- question stays open in the feed.
+
+local View = require("titan.view")
+local own_ui = require("titan.own_ui")
 
 local Q = {}
 
@@ -17,7 +21,7 @@ local function title(q)
 end
 
 local function typed(q, done)
-  vim.ui.input({ prompt = title(q) .. " " }, function(text)
+  own_ui("input")({ prompt = title(q) .. " " }, function(text)
     text = text and vim.trim(text) or ""
     done(text ~= "" and text or nil)
   end)
@@ -39,7 +43,7 @@ local function one_pick(q, done)
     rows[#rows + 1] = { label = o.label, description = o.description }
   end
   rows[#rows + 1] = { other = true }
-  vim.ui.select(rows, { prompt = title(q), format_item = label }, function(row)
+  own_ui("select")(rows, { prompt = title(q), format_item = label }, function(row)
     if not row then
       return done(nil)
     elseif row.other then
@@ -58,7 +62,7 @@ local function several(q, done)
     end
     rows[#rows + 1] = { other = true, text = other, picked = other ~= nil }
     rows[#rows + 1] = { done = true }
-    vim.ui.select(rows, { prompt = title(q) .. " (pick any, then Done)", format_item = label }, function(row)
+    own_ui("select")(rows, { prompt = title(q) .. " (pick any, then Done)", format_item = label }, function(row)
       if not row then
         return done(nil)
       elseif row.done then
@@ -114,8 +118,7 @@ end
 -- person left one unanswered. `key`: the session asking; under neorex its
 -- pane shows the questions in full meanwhile.
 function Q.ask(questions, done, key)
-  local View = key and require("titan.view")
-  if View and View.on() then
+  if key and View.on() then
     View.question(key, Q.markdown(questions))
     local finish = done
     done = function(answers)

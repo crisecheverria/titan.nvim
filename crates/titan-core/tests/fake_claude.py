@@ -59,7 +59,8 @@ rec(started)
 if sys.argv[1:2] == ["plugin"]:
     print("fake plugin " + " ".join(sys.argv[2:]) + " (NO_COLOR=" + os.environ.get("NO_COLOR", "") + ")")
     sys.exit(0)
-session = "fake-session"
+# $FAKE_SESSION: its conversation's id, when a test needs one of its own.
+session = os.environ.get("FAKE_SESSION", "fake-session")
 if "--resume" in sys.argv:
     session = sys.argv[sys.argv.index("--resume") + 1]
 

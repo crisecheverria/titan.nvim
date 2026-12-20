@@ -222,6 +222,7 @@ impl Host {
     fn restore(&mut self, s: Stored1) {
         let a = &s.agent;
         let home = ClaudeHome { root: PathBuf::from(&a.home_root), config_dir_override: a.config_dir_override.as_ref().map(PathBuf::from) };
+        let (home, running, said) = self.comes_back(a, home);
         let parent = match &a.role {
             Some(SavedRole::Worker { parent, .. }) => Some(parent.clone()),
             _ => None,
@@ -247,9 +248,12 @@ impl Host {
         let Some(rx) = session.take_receiver() else {
             return;
         };
-        match a.daemon_id.as_deref().and_then(titan_core::agentd::Id::parse) {
+        match running {
             Some(id) if session.daemon.is_some() => session.reattach(id),
             _ => session.start(false),
+        }
+        if let Some(said) = said {
+            session.notice(said);
         }
         let watch = a.owed_report.as_ref().filter(|o| Some(&o.parent_key) == parent.as_ref()).map(|o| o.watch.clone().brought_back());
         self.sessions.push(Hosted {

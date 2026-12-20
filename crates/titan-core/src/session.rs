@@ -638,7 +638,8 @@ impl AgentSession {
     /// `before`: only what was written before then (Unix seconds); the
     /// daemon's log has the rest.
     fn replay_transcript_before(&mut self, before: Option<f64>) {
-        if self.history_loading || !self.items.is_empty() {
+        // What Titan said meanwhile goes after it.
+        if self.history_loading || self.items.iter().any(|i| !matches!(i.kind, ItemKind::Notice(_))) {
             return;
         }
         let (Some(id), Some(cwd)) = (self.resume_id.clone(), self.cwd.clone()) else { return };

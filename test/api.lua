@@ -1,0 +1,103 @@
+-- What people's configs and fingers rely on: require("titan")'s functions,
+-- setup()'s options and their defaults, :Titan's subcommands, and the keys.
+-- A name missing here breaks someone. Headless, without titand.
+-- nvim --headless -u NONE -l test/api.lua
+local here = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
+vim.opt.rtp:prepend(here)
+local titan = require("titan")
+local failed = 0
+-- `is` has exactly the words of `want`.
+local function same(is, want, what)
+  want = vim.split(vim.trim(want), "%s+")
+  table.sort(is)
+  table.sort(want)
+  local off = {}
+  for _, w in ipairs(want) do
+    if not vim.tbl_contains(is, w) then off[#off + 1] = "lost " .. w end
+  end
+  for _, w in ipairs(is) do
+    if not vim.tbl_contains(want, w) then off[#off + 1] = "new " .. w end
+  end
+  print((#off == 0 and "ok   " or "FAIL ") .. what .. (#off > 0 and (": " .. table.concat(off, ", ")) or ""))
+  if #off > 0 then failed = failed + 1 end
+end
+
+local functions = {}
+for name, value in pairs(titan) do
+  if type(value) == "function" then functions[#functions + 1] = name end
+end
+local want = [[
+  _reader_whole _state board build close connect continue_shared counts
+  delete_space end_session export follow_open inbox inbox_refresh mcp mcp_draw
+  mcp_refresh neorex new new_space next open open_space pick read rename
+  restart revive set setup spaces stats statusline tools workers workers_draw
+]]
+same(functions, want, "require(\"titan\")'s functions")
+
+-- The options' defaults, as name=value.
+local options = {}
+for name, value in pairs(titan.config) do
+  options[#options + 1] = name .. "=" .. (type(value) == "table" and "{}" or type(value) == "function" and "f()" or tostring(value))
+end
+want = [[
+  ask=f() auto_diff=true cmd={} drops=true follow_folder=true frame_ms=16
+  markdown=true neorex=true notify=true pictures=12 reader=mdd tools=true
+  view=mddog
+]]
+same(options, want, "setup()'s options and their defaults")
+
+titan.setup({ cmd = false, tools = false, notify = false, socket = vim.fn.tempname(), view = "feed" })
+local C = titan._state()
+C.request = function() end
+
+local subs = vim.fn.getcompletion("Titan ", "cmdline")
+want = [[
+  board browse build close continue copy effort end export inbox mcp mode model
+  new next read rename restart share space spaces stats tools workers
+]]
+same(subs, want, ":Titan's subcommands")
+same(vim.fn.getcompletion("Titan space ", "cmdline"), "delete", "and :Titan space's")
+
+-- A buffer's keys, as mode:lhs.
+local function keys(buf)
+  local out = {}
+  for _, mode in ipairs({ "n", "i" }) do
+    for _, map in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
+      out[#out + 1] = mode .. ":" .. map.lhs
+    end
+  end
+  return out
+end
+titan.open("abc")
+vim.cmd("stopinsert")
+local feed = C.feeds.abc
+same(keys(feed.buf), [[
+  n:<CR> n:a n:A n:d n:i n:D n:R n:gf n:<C-C> n:<M-a> n:<M-A> n:<M-d> n:<M-b>
+  n:<M-g> i:<C-C> i:<M-a> i:<M-A> i:<M-d> i:<M-b> i:<M-g>
+]], "the feed's keys")
+same(keys(feed.prompt), [[
+  n:<CR> n:<C-S> n:<M-CR> n:<M-x> n:<C-C> n:<M-a> n:<M-A> n:<M-d> n:<M-b>
+  n:<M-g> i:<C-S> i:<M-CR> i:<M-x> i:<C-C> i:<M-a> i:<M-A> i:<M-d> i:<M-b>
+  i:<M-g> i:@ i:/
+]], "the prompt's")
+same({ vim.bo[feed.prompt].omnifunc }, "v:lua.require'titan.feed'.omnifunc", "its completion")
+
+local function panel(open, name, want_keys)
+  vim.api.nvim_set_current_win(vim.fn.win_findbuf(feed.prompt)[1])
+  open()
+  local buf = vim.api.nvim_get_current_buf()
+  same({ vim.api.nvim_buf_get_name(buf):match("^titan://%w+") or "?", vim.bo[buf].filetype }, name, name)
+  same(keys(buf), want_keys, "its keys")
+  vim.cmd("close")
+end
+panel(titan.inbox, "titan://inbox titaninbox", "n:<CR> n:a n:A n:d n:c n:r n:q n:1 n:2 n:3 n:4 n:5 n:6 n:7 n:8 n:9")
+panel(titan.workers, "titan://workers titanworkers", "n:<CR> n:x n:q")
+panel(titan.mcp, "titan://mcp titanmcp", "n:<CR> n:s n:r n:q")
+want = "n:r n:o n:q"
+panel(function() titan.board("sp1") end, "titan://board titanboard", want)
+
+if failed > 0 then
+  print(failed .. " failed")
+  os.exit(1)
+end
+print("all passed")

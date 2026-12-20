@@ -1,14 +1,17 @@
 -- The programs titan.nvim runs beside Neovim, at versions it pins:
--- mddog's reader (`mdd`) and neorex. Both are MIT; titan.nvim downloads
--- them from forks of their own (the `titan` branch, built by its
--- titan-release workflow on titan-v* tags), checks each file against the
--- checksum below, and keeps them in stdpath("data")/titan/tools. bin/ there
--- holds a link to each, which stays put across versions: a shell's `nvim`
--- can start neorex from it (see the README).
+-- mddog's reader (`mdd`) and neorex. Both are MIT; `:Titan tools`, and
+-- nothing else, downloads them from forks of their own (the `titan` branch,
+-- built by its titan-release workflow on titan-v* tags), checks each file
+-- against the checksum below, and keeps them in
+-- stdpath("data")/titan/tools. bin/ there holds a link to each, which stays
+-- put across versions: a shell's `nvim` can start neorex from it (see the
+-- README).
 --
 -- To move to a newer version: tag it on the fork's titan branch, wait for
 -- its release, then change `tag` and the checksums here (the release's
 -- .sha256 files and checksums.txt).
+
+local Config = require("titan.config")
 
 local T = {}
 
@@ -160,6 +163,28 @@ function T.describe()
     lines[#lines + 1] = ("%s %s (github.com/%s): %s"):format(name, pin.tag:gsub("^titan%-", ""), pin.repo, state)
   end
   return table.concat(lines, "\n")
+end
+
+-- :Titan tools: mddog's reader and neorex at their pinned versions, each
+-- downloaded unless it's there. `say`: tell what's installed, even when
+-- nothing changed; else only a download or a failure is told.
+function T.run(say)
+  if Config.values.tools == false then
+    return vim.notify("Titan: tools = false: titan.nvim downloads nothing; the PATH's mdd and neorex are used")
+  end
+  local missing = vim.tbl_filter(function(name) return not T.current(name) end, vim.tbl_keys(T.pins))
+  if #missing > 0 then
+    table.sort(missing)
+    vim.notify("Titan: downloading " .. table.concat(missing, " and ") .. "…")
+  end
+  T.install(function(errors)
+    if #errors > 0 then
+      return vim.notify("Titan: " .. table.concat(errors, "\n"), vim.log.levels.WARN)
+    end
+    if say or #missing > 0 then
+      vim.notify("Titan:\n" .. T.describe())
+    end
+  end)
 end
 
 return T

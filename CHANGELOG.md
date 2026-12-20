@@ -18,12 +18,17 @@
 - `R` in the feed (`:Titan read` for the whole conversation) opens the reply in mddog's Markdown reader beside Neovim (tmux, Rex, kitty, WezTerm, Ghostty, iTerm2), with real heading sizes, tables, diagrams and math. One reader serves every session; once open it follows the session in view, each new reply and each switch, and it closes when Neovim quits. `reader = false` turns it off.
 - In kitty, `R` opens the reader even when a reader pane was saved from Rex or tmux: only a pane of the terminal Neovim is in counts. kitty finds its reader again and closes it when Neovim quits, as tmux, Ghostty and iTerm2 do.
 - Under neorex (Neovim whose windows are Rex panes; `neorex = false` turns this off): a session's pane shows its conversation in mddog instead of the feed, the whole of it since the last `/clear`, with the reply being written added as it comes, and kept at its end unless you scroll up; the prompt stays a Neovim pane under it, 15% of its height when Rex's Autobalance Splits is off. A change Claude asks to make opens in two panes instead of a tab, as do `:tab Titan` and `:Titan share`; session lists show each one's folder and state in Rex's palette; pictures aren't asked for or drawn.
+- Under neorex, what titan.nvim itself asks is asked in Rex's palette, not in Neovim's list: `:Titan end`, `:Titan space delete`, the lists of `:Titan model`, `effort` and `mode`, and what you type for `:Titan new`, `rename` and `space`. Claude's questions, and a session asking to run a command, stay in Neovim's own list and input, even when `vim.g.neorex_config` sends `vim.ui` to Rex: the palette cuts long lines.
 - `reader_whole`: the reader shows the whole conversation and keeps it whole as replies come (on by default under neorex).
-- titan.nvim keeps its own mddog reader and neorex, at pinned versions built from forks of theirs, downloaded and checked when missing; `:Titan tools` says where they are, `tools = false` uses the PATH's. The README shows a shell `nvim` that starts neorex in Rex.
-- Under neorex, a question Claude asks shows in full in the session's mddog pane while Rex's palette asks it.
+- titan.nvim keeps its own mddog reader and neorex, at pinned versions built from forks of theirs. `:Titan tools` downloads and checks them and says where they are; nothing is downloaded when Neovim starts. `tools = false` uses the PATH's. The README shows a shell `nvim` that starts neorex in Rex.
+- Under neorex, a question Claude asks shows in full in the session's mddog pane while `vim.ui.select` asks it.
 - The whole conversation in mddog shows its pictures: those attached to a message, those a tool hands back, and picture paths typed in a message.
 - `:tab Titan`, `:vert Titan` and `:split Titan` open the session picked in the new place, leaving the one in view; closing the list leaves no empty tab or window.
 - `:Titan` and `:Titan spaces` open with Snacks' own picker layout, the whole of it, not its small one for choices; `lists` sets what they add to `vim.ui.select`.
+- A long conversation is much lighter: while a reply arrives, tables and callouts are laid out again only where the text changed, and a long conversation is read from `titand` faster. Under neorex, Neovim no longer waits for Rex while a reply is written to mddog.
+- Opening a tool's result no longer loses the place of the block after it.
+- `:Titan stats` counts over the last 1,000 draws; `lag_max` and `apply_max` are still the slowest ever.
+- The plugin is split into small modules in layers, described in `lua/titan/README.md`.
 
 ## 0.1.0
 

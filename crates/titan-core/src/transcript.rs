@@ -24,6 +24,124 @@ pub fn find(id: &str, project: &Path, home: &ClaudeHome) -> Option<PathBuf> {
     std::fs::read_dir(home.projects_dir()).ok()?.flatten().map(|e| e.path().join(&file)).find(|p| p.is_file())
 }
 
+/// What `carry` found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Carried {
+    /// No home has the conversation.
+    Nowhere,
+    /// `home` has all of it.
+    Whole,
+    /// `home` has it, and the transcript at this path is another version of
+    /// it: each went on without the other. Left as it is.
+    Split(PathBuf),
+}
+
+impl Carried {
+    pub fn found(&self) -> bool {
+        *self != Self::Nowhere
+    }
+
+    /// What to say in the feed of the session carrying it on under `home`,
+    /// when there are two versions.
+    pub fn notice(&self, home: &ClaudeHome) -> Option<String> {
+        let Self::Split(other) = self else { return None };
+        Some(format!(
+            "This Space's conversation has two versions, one for each Claude account it ran as, and they differ. \
+This one goes on from {}, its project's account. The other is kept as it was: {}",
+            home.root.display(),
+            other.display()
+        ))
+    }
+}
+
+/// Has `home` hold conversation `id` of the folder `project`, when an
+/// account takes it over: its transcript, and the folder beside it
+/// (subagents, long tool results), copied from whichever of `homes` has it
+/// last written. Nothing is ever moved or cut short: one `home` has already
+/// is kept, or replaced by a longer one that starts with all it says. Only
+/// a whole transcript is ever seen there.
+pub fn carry(id: &str, project: &Path, homes: &[ClaudeHome], home: &ClaudeHome) -> std::io::Result<Carried> {
+    let has = find(id, project, home);
+    let others = newest_first(homes.iter().filter(|h| h.root != home.root).filter_map(|h| find(id, project, h)));
+    let mut from = None;
+    for other in &others {
+        if match &has {
+            None => true,
+            Some(has) => goes_on(other, has)?,
+        } {
+            from = Some(other);
+            break;
+        }
+    }
+    // One that can't be read isn't known to differ.
+    let told = |kept: &Path| match others.iter().find(|o| differs(o, kept).unwrap_or(false)) {
+        Some(other) => Carried::Split(other.clone()),
+        None => Carried::Whole,
+    };
+    let Some(from) = from else { return Ok(has.map_or(Carried::Nowhere, |has| told(&has))) };
+    let to = match has {
+        Some(has) => has,
+        None => home.projects_dir().join(from.parent().and_then(Path::file_name).unwrap_or_default()).join(format!("{id}.jsonl")),
+    };
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let beside = from.with_extension("");
+    if beside.is_dir() {
+        copy_folder(&beside, &to.with_extension(""))?;
+    }
+    // The transcript last, and whole at once: found means all of it is there.
+    let part = to.with_extension(format!("jsonl.titan-{}", std::process::id()));
+    std::fs::copy(from, &part).and_then(|_| std::fs::rename(&part, &to)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })?;
+    Ok(told(&to))
+}
+
+/// Which of `homes` has conversation `id`: the one that wrote it last.
+pub fn holder<'a>(id: &str, project: &Path, homes: &'a [ClaudeHome]) -> Option<&'a ClaudeHome> {
+    let newest = newest_first(homes.iter().filter_map(|h| find(id, project, h))).into_iter().next()?;
+    homes.iter().find(|h| newest.starts_with(&h.root))
+}
+
+fn newest_first(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = paths.collect();
+    paths.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
+    paths
+}
+
+/// Whether transcript `longer` is `shorter` and more.
+fn goes_on(longer: &Path, shorter: &Path) -> std::io::Result<bool> {
+    if std::fs::metadata(longer)?.len() <= std::fs::metadata(shorter)?.len() {
+        return Ok(false);
+    }
+    Ok(std::fs::read(longer)?.starts_with(&std::fs::read(shorter)?))
+}
+
+/// Whether neither transcript is the start of the other.
+fn differs(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (a, b) = (std::fs::read(a)?, std::fs::read(b)?);
+    Ok(!a.starts_with(&b) && !b.starts_with(&a))
+}
+
+fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (kind, source, target) = (entry.file_type()?, entry.path(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            copy_folder(&source, &target)?;
+        } else if kind.is_symlink() {
+            if target.symlink_metadata().is_err() {
+                std::os::unix::fs::symlink(std::fs::read_link(&source)?, &target)?;
+            }
+        } else if kind.is_file() {
+            std::fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
 /// The last `bytes` of a file from the start of a whole line, and whether
 /// that is all of it. Transcripts run to tens of megabytes.
 pub fn tail(path: &Path, bytes: u64) -> Option<(Vec<u8>, bool)> {
@@ -146,6 +264,55 @@ pub fn prompt_history(project: &Path, home: &ClaudeHome) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversation_carried_to_another_home() {
+        let dir = std::env::temp_dir().join(format!("titan-carry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (a, b, c) = (ClaudeHome::at(dir.join("a")), ClaudeHome::at(dir.join("b")), ClaudeHome::at(dir.join("c")));
+        let homes = [a.clone(), b.clone(), c.clone()];
+        let project = Path::new("/nowhere/x.y");
+        let at = |h: &ClaudeHome| h.projects_dir().join("-nowhere-x-y/s1.jsonl");
+        let read = |h: &ClaudeHome| std::fs::read_to_string(at(h)).unwrap();
+        assert_eq!(carry("s1", project, &homes, &b).unwrap(), Carried::Nowhere);
+        assert!(holder("s1", project, &homes).is_none());
+        assert!(!b.root.exists());
+
+        std::fs::create_dir_all(at(&a).with_extension("").join("subagents")).unwrap();
+        std::fs::write(at(&a), "1\n2\n").unwrap();
+        std::fs::write(at(&a).with_extension("").join("subagents/w.jsonl"), "w\n").unwrap();
+        std::os::unix::fs::symlink("subagents/w.jsonl", at(&a).with_extension("").join("last")).unwrap();
+        assert_eq!(carry("s1", project, &homes, &b).unwrap(), Carried::Whole);
+        assert_eq!(read(&b), "1\n2\n");
+        assert_eq!(std::fs::read_to_string(at(&b).with_extension("").join("last")).unwrap(), "w\n");
+        assert_eq!(read(&a), "1\n2\n", "copied, not moved");
+        assert_eq!(std::fs::read_dir(at(&b).parent().unwrap()).unwrap().count(), 2, "nothing half copied left");
+
+        // b went on: a's older copy changes nothing there, and back at a it
+        // is carried on from where b left it.
+        std::fs::write(at(&b), "1\n2\n3\n").unwrap();
+        assert_eq!(carry("s1", project, &homes, &b).unwrap(), Carried::Whole, "a is only behind");
+        assert_eq!(read(&b), "1\n2\n3\n");
+        assert_eq!(carry("s1", project, &homes, &a).unwrap(), Carried::Whole);
+        assert_eq!(read(&a), "1\n2\n3\n");
+
+        // Two that went their own ways: what is there stays, and it says so.
+        std::fs::write(at(&a), "1\n2\nother, and longer\n").unwrap();
+        let split = carry("s1", project, &homes, &b).unwrap();
+        assert_eq!(split, Carried::Split(at(&a)));
+        assert!(split.notice(&b).unwrap().contains(&*at(&a).to_string_lossy()));
+        assert_eq!((read(&a).as_str(), read(&b).as_str()), ("1\n2\nother, and longer\n", "1\n2\n3\n"));
+        // Shorter, and still not the same.
+        std::fs::write(at(&a), "1\nx\n").unwrap();
+        assert_eq!(carry("s1", project, &homes, &b).unwrap(), Carried::Split(at(&a)));
+
+        // A folder it can't write in: said, not passed over.
+        std::fs::create_dir_all(c.projects_dir()).unwrap();
+        std::fs::write(at(&c).parent().unwrap(), "in the way").unwrap();
+        assert!(carry("s1", project, &homes, &c).is_err());
+        assert_eq!(holder("s1", project, &homes).map(|h| &h.root), Some(&a.root), "the last to write it");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn replays_a_transcript() {

@@ -20,7 +20,7 @@ Made in honour of Neovim. Works on macOS and Linux.
   - tmux, or Rex on macOS: where sessions open their shells
   - [mddog](https://mddog.dev)'s reader (`mdd`): behind `R` and `:Titan read`, and the session panes under neorex
   - [neorex](https://github.com/alexrlocke/neorex), with Rex: Neovim whose windows are Rex panes (see [neorex](#neorex))
-  - titan.nvim downloads both itself, at versions it pins; that needs `curl` and `tar`
+  - `:Titan tools` downloads both, at versions titan.nvim pins; that needs `curl` and `tar`
   - Google Chrome and `npx` (Node): the sessions' browser
   - Notifications: `terminal-notifier` on macOS (clickable), `notify-send` on Linux
 
@@ -207,23 +207,32 @@ Under neorex:
   `:Titan share`.
 - `:Titan` and `:Titan spaces` list in Rex's palette (Rex 1.0.1 or newer),
   even when your other lists stay in another picker: each session with its
-  folder and state, each Space with its goal and state.
+  folder and state, each Space with its goal and state. What titan.nvim
+  itself asks is asked there too: `:Titan end`, `:Titan space delete`, the
+  lists of `:Titan model`, `effort` and `mode`, and what you type for
+  `:Titan new`, `rename` and `space` (Rex doesn't complete folders).
 - Pictures in the feed aren't drawn; mddog shows them instead.
 - A question Claude asks shows in full at the end of the session's pane,
-  each option with its whole description, while Rex's palette asks it
-  (the palette cuts long lines).
+  each option with its whole description, while `vim.ui.select` asks it:
+  your usual picker, not Rex's palette, which cuts long lines. A session
+  asking to run a command in a pane is asked there too, and so is an answer
+  you type. That holds when `vim.g.neorex_config` sends `vim.ui` to Rex:
+  these use the picker and input you had before it, and the rest of Neovim
+  keeps asking in Rex.
 
-`neorex = false` turns all of this off.
+`neorex = false` turns all of this off, except that Claude's questions and
+commands still stay out of Rex's palette.
 
 titan.nvim keeps its own copies of mddog's reader and neorex, at versions
 it pins, built from forks on the `titan` branch
 ([mddog](https://github.com/crisecheverria/mddog),
-[neorex](https://github.com/crisecheverria/neorex); both MIT). Each is
-downloaded into `~/.local/share/nvim/titan/tools` the first time
-titan.nvim starts without it. Its checksum is checked before it's
-unpacked, and `:Titan tools` says where each one is. The reader uses this
-`mdd` before one on your PATH. `tools = false` downloads nothing and uses
-the PATH's.
+[neorex](https://github.com/crisecheverria/neorex); both MIT). Nothing
+is downloaded until you run `:Titan tools`: it puts them in
+`~/.local/share/nvim/titan/tools`, checks each one's checksum before
+unpacking it, and says where each one is. Run it again after an update to
+move to newer pins; until then the ones you have keep working. The reader
+uses this `mdd` before one on your PATH. With `tools = false`,
+`:Titan tools` downloads nothing either and the PATH's are used.
 
 To have `nvim` start neorex in a Rex pane (`nvim`, `nvim .`, `nvim file`),
 and plain Neovim everywhere else, put this in your shell's startup file
@@ -368,7 +377,8 @@ read and bring forward the panes it opened without asking. It can't use
 any other pane.
 
 Set `ask` in `setup()` to put the question to you some other way:
-`ask = function(prompt, choices, done) ... end`.
+`ask = function(prompt, choices, done) ... end`. It also asks before
+a Space is deleted, under [neorex](#neorex) too.
 
 ## Notifications
 
@@ -417,7 +427,7 @@ require("titan").setup({
   reader = "mdd",        -- R and :Titan read open this Markdown reader beside Neovim (mddog); false: none
   reader_whole = nil,    -- the reader shows the whole conversation, with pictures; nil: under neorex only
   neorex = true,         -- under neorex, sessions show in mddog panes, and edits, :tab Titan and :Titan share open as panes
-  tools = true,          -- downloads its pinned mdd and neorex when missing (:Titan tools); false: the PATH's
+  tools = true,          -- :Titan tools may download its pinned mdd and neorex; false: never, the PATH's
   lists = nil,           -- added to vim.ui.select's options for :Titan and :Titan spaces; nil: with Snacks, your picker layout, whole
   auto_diff = true,      -- an edit Claude asks to make opens before/after in a tab
   -- ask = function(prompt, choices, done) ... end: how questions are put to you
@@ -432,7 +442,7 @@ Claude account for the folders listed.
 
 ## How it fits together
 
-- `lua/titan`: the plugin. It talks to `titand` over a Unix socket, one JSON object a line each way.
+- `lua/titan`: the plugin. It talks to `titand` over a Unix socket, one JSON object a line each way. [Its own README](lua/titan/README.md) says how it is put together and where to add things.
 - `crates/titand`: hosts the sessions, keeps them across restarts, and serves their feeds and what needs you to every Neovim connected.
 - `crates/titan-helpers`: `titan-agentd`, which keeps the Claude processes running while `titand` restarts, and `titan-mcp`, the MCP server Claude starts for Titan's tools (workers, panes, earlier sessions).
 - `crates/titan-core`, `crates/titan-engine`: sessions over Claude Code's stream-json, the feed they build, transcripts, workers and where things live on disk.
@@ -444,6 +454,7 @@ cargo build                 # titand and its helpers, in target/debug
 cargo test                  # the Rust tests, on a fake Claude
 test/run.sh                 # titand + the plugin on the fake Claude, headless
 test/run.sh flood           # the same with a flood of output, and how late it drew
+nvim --headless -u NONE -l test/bench.lua   # how long the plugin's costly parts take
 ```
 
 Point Neovim at your checkout to try it (`vim.opt.rtp:prepend("~/src/titan.nvim")`);

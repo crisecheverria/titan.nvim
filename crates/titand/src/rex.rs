@@ -11,8 +11,10 @@
 //! `TITAND_REX` names another command in Rex's place (a test's stand-in);
 //! `TITAND_TMUX` another tmux, which is then used.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
@@ -26,7 +28,15 @@ pub enum Kind {
 pub struct Rex {
     program: PathBuf,
     pub kind: Kind,
+    /// tmux panes dead with no status, and how often tmux was nudged to
+    /// collect each one's process (`status`). Shared by every clone, as
+    /// each read of the panes runs on a clone of its own.
+    nudges: Arc<Mutex<HashMap<String, u32>>>,
 }
+
+/// How often `status` nudges tmux for one pane dead with no status, before
+/// it takes the code as not known for good.
+const MAX_NUDGES: u32 = 3;
 
 /// Where a block's program is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,14 +54,18 @@ pub struct Status {
 const SHELLS: &[&str] = &["bash", "zsh", "fish", "sh", "dash", "ksh", "nu", "tcsh"];
 
 impl Rex {
+    fn new(program: PathBuf, kind: Kind) -> Rex {
+        Rex { program, kind, nudges: Arc::default() }
+    }
+
     pub fn find() -> Option<Rex> {
         if let Some(given) = std::env::var_os("TITAND_REX").filter(|p| !p.is_empty()) {
-            return Some(Rex { program: given.into(), kind: Kind::Rex });
+            return Some(Rex::new(given.into(), Kind::Rex));
         }
         if let Some(given) = std::env::var_os("TITAND_TMUX").filter(|p| !p.is_empty()) {
-            return Some(Rex { program: given.into(), kind: Kind::Tmux });
+            return Some(Rex::new(given.into(), Kind::Tmux));
         }
-        let tmux = || titan_core::executable::find("tmux", None).map(|program| Rex { program, kind: Kind::Tmux });
+        let tmux = || titan_core::executable::find("tmux", None).map(|program| Rex::new(program, Kind::Tmux));
         if std::env::var_os("TMUX").is_some_and(|t| !t.is_empty()) {
             if let Some(tmux) = tmux() {
                 return Some(tmux);
@@ -60,14 +74,14 @@ impl Rex {
         let at = titan_core::paths::home_dir()
             .join("Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex");
         if at.is_file() {
-            return Some(Rex { program: at, kind: Kind::Rex });
+            return Some(Rex::new(at, Kind::Rex));
         }
         tmux()
     }
 
     /// tmux, as `program` (a stand-in, or one on another server).
     pub fn tmux(program: PathBuf) -> Rex {
-        Rex { program, kind: Kind::Tmux }
+        Rex::new(program, Kind::Tmux)
     }
 
     /// Its name, as the person knows it.
@@ -141,6 +155,13 @@ impl Rex {
         // The pane stays when its command ends (remain-on-exit, set from
         // inside before it runs), so what it printed and how it ended can
         // be read; the command runs in the person's shell, as they'd type it.
+        // The shell is the pane's process (exec), so closing the pane hangs
+        // up its jobs as a terminal closing does. Keep the `exec`: without
+        // it `sh` owns the pane, kill-pane's hang-up reaches only `sh`, and
+        // the person's command (a dev server, a watcher) keeps running with
+        // no pane to show it. b08e8d0 brought it back after it was dropped.
+        // How the pane ended is read by `status`, which nudges tmux when
+        // tmux 3.3a missed it (see there).
         let wrapped;
         if let Some(command) = command {
             wrapped = format!(
@@ -191,14 +212,44 @@ impl Rex {
     pub fn close(&self, block: &str) -> Result<(), String> {
         match self.kind {
             Kind::Rex => self.run(&["block", "close", block]).map(|_| ()),
-            Kind::Tmux => self.run(&["kill-pane", "-t", block]).map(|_| ()),
+            Kind::Tmux => {
+                self.nudges.lock().unwrap().remove(block);
+                self.run(&["kill-pane", "-t", block]).map(|_| ())
+            }
         }
     }
 
     pub fn status(&self, block: &str) -> Result<Status, String> {
         if self.kind == Kind::Tmux {
-            let said = self.run(&["display-message", "-p", "-t", block, "#{pane_dead}|#{pane_dead_status}|#{pane_current_command}"])?;
-            return Ok(tmux_status(said.trim()));
+            let format = "#{pane_dead}|#{pane_dead_status}|#{pane_dead_signal}|#{pane_current_command}";
+            let said = self.run(&["display-message", "-p", "-t", block, format])?;
+            let status = tmux_status(said.trim());
+            if !said.starts_with("1|") || status.exit_code.is_some() {
+                self.nudges.lock().unwrap().remove(block);
+                return Ok(status);
+            }
+            // Dead with no status: tmux 3.3a can miss the end of a pane's
+            // process (it stays a zombie). A job of tmux's own ending makes
+            // it collect every process that ended, this one too. Without it
+            // the pane reads dead with no status for good, and the code
+            // would be lost (never read as 0: tests/tmux_dead.rs).
+            // A few tries, not one each poll (2 s) for as long as the pane is
+            // watched: a code tmux never gets stays not known.
+            {
+                let mut nudges = self.nudges.lock().unwrap();
+                let tries = nudges.entry(block.to_string()).or_insert(0);
+                if *tries >= MAX_NUDGES {
+                    return Ok(status);
+                }
+                *tries += 1;
+            }
+            let _ = self.run(&["run-shell", "true"]);
+            let said = self.run(&["display-message", "-p", "-t", block, format])?;
+            let status = tmux_status(said.trim());
+            if !said.starts_with("1|") || status.exit_code.is_some() {
+                self.nudges.lock().unwrap().remove(block);
+            }
+            return Ok(status);
         }
         let said: Value = serde_json::from_str(&self.run(&["block", "call", "-b", block, "process"])?).map_err(|_| "Rex's answer couldn't be read.".to_string())?;
         Ok(Status {
@@ -210,16 +261,19 @@ impl Rex {
     }
 }
 
-/// tmux's `dead|status|command`: a pane whose command ended is dead, with
-/// its exit status; a live one runs something when that isn't a shell.
+/// tmux's `dead|status|signal|command`: a pane whose command ended is
+/// dead, with its exit status, or the signal that ended it (as a shell says
+/// it, 128 + the signal: Ctrl+C is 130); a live one runs something when that
+/// isn't a shell. Dead with neither, it ended with a code not known, never 0.
 fn tmux_status(said: &str) -> Status {
-    let mut parts = said.splitn(3, '|');
+    let mut parts = said.splitn(4, '|');
     let dead = parts.next() == Some("1");
-    let code = parts.next().and_then(|c| c.parse::<i32>().ok());
+    let status = parts.next().and_then(|c| c.parse::<i32>().ok());
+    let signal = parts.next().and_then(|c| c.parse::<i32>().ok());
+    let code = status.or(signal.map(|s| 128 + s));
     let program = parts.next().filter(|p| !p.is_empty()).map(String::from);
     if dead {
-        let code = code.unwrap_or(0);
-        return Status { running: false, exit_code: Some(code), program, last_exit: Some(serde_json::json!({ "exit_code": code }).to_string()) };
+        return Status { running: false, exit_code: code, program, last_exit: code.map(|code| serde_json::json!({ "exit_code": code }).to_string()) };
     }
     let running = program.as_deref().is_some_and(|p| !SHELLS.contains(&p.trim_start_matches('-')));
     Status { running, exit_code: None, program, last_exit: None }
@@ -236,10 +290,12 @@ mod tests {
 
     #[test]
     fn a_tmux_pane_says_how_its_command_ended() {
-        assert_eq!(tmux_status("1|2|npm"), Status { running: false, exit_code: Some(2), program: Some("npm".into()), last_exit: Some("{\"exit_code\":2}".into()) });
-        assert!(tmux_status("0||npm").running);
-        assert!(!tmux_status("0||zsh").running, "a shell waiting runs nothing");
-        assert!(!tmux_status("0||-bash").running);
+        assert_eq!(tmux_status("1|2|2|npm"), Status { running: false, exit_code: Some(2), program: Some("npm".into()), last_exit: Some("{\"exit_code\":2}".into()) });
+        assert_eq!(tmux_status("1||2|sh").exit_code, Some(130), "ended by Ctrl+C");
+        assert_eq!(tmux_status("1|||sh"), Status { running: false, exit_code: None, program: Some("sh".into()), last_exit: None }, "no code known: not 0");
+        assert!(tmux_status("0|||npm").running);
+        assert!(!tmux_status("0|||zsh").running, "a shell waiting runs nothing");
+        assert!(!tmux_status("0|||-bash").running);
         assert_eq!(quote("it's"), "'it'\\''s'");
     }
 }

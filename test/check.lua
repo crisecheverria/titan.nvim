@@ -45,6 +45,8 @@ check(wait(flood and 60000 or 10000, function()
 end), "the reply is drawn and the turn ends")
 local lines = vim.api.nvim_buf_get_lines(feed.buf, 0, -1, false)
 check(vim.tbl_contains(lines, "> " .. text), "the message shows as a quote")
+-- How late the flood drew, before the feed is closed and opened again below.
+local flood_stats = flood and titan.stats(feed)
 
 -- A picture a tool hands back: a row in the feed, drawn on the rows kept
 -- under it. Headless has no terminal to draw in, so vim.ui.img is a
@@ -580,7 +582,7 @@ do
     View.every = 50
     Reader.cmd = "nvim"
     vim.env.REX_BLOCK = "block:me"
-    View.run = function(argv)
+    local function answer(argv)
       calls[#calls + 1] = argv
       local cmd = table.concat(argv, " ", 2)
       if cmd:find("^block ls") then
@@ -610,6 +612,12 @@ do
         return ""
       end
       return ""
+    end
+    -- With `done`, the answer goes to it, as run.lua does (at once here).
+    View.run = function(argv, done)
+      local out = answer(argv)
+      if done then done(out) end
+      return out
     end
     vim.g.neorex = true
     local g = C.feeds[keys[2]]
@@ -650,6 +658,10 @@ do
       check(wait(2000, function()
         for _, c in ipairs(calls) do if vim.deep_equal(c, want) then return true end end
       end), "a window split from the prompt moves beside the session's mddog pane: " .. vim.inspect(want))
+      local focus = { "rex", "focus", "block:win" .. new }
+      check(wait(1000, function()
+        for _, c in ipairs(calls) do if vim.deep_equal(c, focus) then return true end end
+      end), "and has Rex's focus, so its keys (the inbox's a, A) go to it")
       vim.api.nvim_win_close(new, true)
       vim.api.nvim_set_current_win(pwin)
     end
@@ -909,6 +921,26 @@ do
     if k ~= keys[1] and k ~= keys[2] then C:request({ op = "end", session = k }); C.feeds[k]:close(); C.feeds[k] = nil end
   end
   check(wait(3000, function() return #C.sessions == count end), "ended again")
+  -- :Titan end under neorex asks in Rex's palette: closed or "Keep it", the
+  -- session stays; "End it" ends it in titand.
+  local key
+  C:request({ op = "new", cwd = project, title = "to end" }, function(m) key = m.session end)
+  check(wait(3000, function() return key and #C.sessions == count + 1 end), "a session to end")
+  titan.open(key)
+  local select_was, answer, asked = vim.ui.select, nil, {}
+  vim.ui.select = function() asked[#asked + 1] = "vim.ui.select" end
+  package.loaded["neorex.ui"] = { select = function(_, _, done) asked[#asked + 1] = "Rex"; done(answer) end }
+  vim.g.neorex = true
+  vim.cmd("Titan end")
+  answer = "Keep it"
+  vim.cmd("Titan end")
+  vim.wait(300)
+  check(vim.deep_equal(asked, { "Rex", "Rex" }) and #C.sessions == count + 1 and C.feeds[key] ~= nil,
+    "under neorex :Titan end asks in Rex's palette; closed or \"Keep it\", the session stays: " .. vim.inspect(asked))
+  answer = "End it"
+  vim.cmd("Titan end")
+  check(wait(3000, function() return #C.sessions == count end) and C.feeds[key] == nil, "\"End it\" there ends it")
+  vim.ui.select, package.loaded["neorex.ui"], vim.g.neorex = select_was, nil, nil
   titan.open(keys[2])
 end
 
@@ -1176,6 +1208,6 @@ do
   vim.cmd("tabclose")
 end
 
-local st = titan.stats(feed)
+local st = flood_stats or titan.stats(feed)
 io.stdout:write(vim.json.encode(st) .. "\n")
 vim.cmd("qa!")
