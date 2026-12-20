@@ -54,17 +54,66 @@ function A.confirm(prompt, choices, done)
   }, done)
 end
 
+local function snacks_on()
+  return package.loaded.snacks and _G.Snacks and Snacks.picker and true or false
+end
+
+-- Snacks' options for `row_keys`, each { normal = { "x", ... }, insert =
+-- "<c-x>", label = "delete", run = function(item) }: in normal mode (the
+-- list, or the filter after <Esc>) its `normal` keys, while typing its
+-- `insert` key, run it on the row under the cursor once the list closes.
+-- The list's title says which key does what.
+local function snacks_row_keys(prompt, row_keys)
+  local actions, input, list, said = {}, {}, {}, {}
+  for i, k in ipairs(row_keys) do
+    local name = "titan_row_" .. i
+    actions[name] = function(picker, row)
+      picker:close()
+      if row and row.item ~= nil then
+        vim.schedule(function()
+          k.run(row.item)
+        end)
+      end
+    end
+    for _, lhs in ipairs(k.normal or {}) do
+      input[lhs] = { name, mode = { "n" } }
+      list[lhs] = name
+    end
+    if k.insert then
+      input[k.insert] = { name, mode = { "i", "n" } }
+      list[k.insert] = name
+    end
+    local how = table.concat(k.normal or {}, "/")
+    if k.insert then
+      how = how ~= "" and ("%s (%s while typing)"):format(how, k.insert:gsub("^<c%-", "<C-")) or k.insert
+    end
+    said[#said + 1] = how .. " " .. k.label
+  end
+  local title = (prompt or "Select"):gsub("[%s:]*$", "")
+  return {
+    title = ("%s   ·   %s"):format(title, table.concat(said, "   ·   ")),
+    actions = actions,
+    win = { input = { keys = input }, list = { keys = list } },
+  }
+end
+
 -- vim.ui.select's options for a list of sessions or Spaces: `lists`, else
 -- for Snacks, its own picker layout without a preview, every row of it.
-function A.list_opts(opts)
+-- `row_keys` (see snacks_row_keys) work in Snacks' picker only: Rex's
+-- palette and other pickers take no keys of ours.
+function A.list_opts(opts, row_keys)
   local extra = Config.values.lists
-  if extra == nil and package.loaded.snacks and _G.Snacks and Snacks.picker then
+  if extra == nil and snacks_on() then
     local ok, preset = pcall(function()
       return Snacks.picker.config.get({}).layout.preset
     end)
     extra = { snacks = { layout = { preset = (ok and preset) or "default", preview = false, config = function() end } } }
   end
-  return vim.tbl_extend("force", opts, extra or {})
+  opts = vim.tbl_extend("force", opts, extra or {})
+  if row_keys and #row_keys > 0 and snacks_on() then
+    opts.snacks = vim.tbl_deep_extend("force", opts.snacks or {}, snacks_row_keys(opts.prompt, row_keys))
+  end
+  return opts
 end
 
 return A

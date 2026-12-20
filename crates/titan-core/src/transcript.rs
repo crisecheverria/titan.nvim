@@ -185,7 +185,7 @@ pub fn replay_until(path: &Path, limit: usize, through: Option<&str>, before: Op
     let mut window: u64 = if through.is_none() && before.is_none() { 3_000_000 } else { u64::MAX };
     loop {
         let Some((data, whole)) = tail(path, window) else { return Vec::new() };
-        let items = replay_lines(&data, limit, through, before);
+        let items = replay_lines(&data, limit, Window { through, before, sidechain: false });
         if whole || items.len() >= limit {
             return items;
         }
@@ -193,7 +193,35 @@ pub fn replay_until(path: &Path, limit: usize, through: Option<&str>, before: Op
     }
 }
 
-fn replay_lines(data: &[u8], limit: usize, through: Option<&str>, before: Option<f64>) -> Vec<FeedItem> {
+/// A subagent's own transcript (a workflow's agent), whose every line is a
+/// side chain of the conversation that started it: the last `limit` items.
+pub fn replay_agent(path: &Path, limit: usize) -> Vec<FeedItem> {
+    let Some((data, _)) = tail(path, 3_000_000) else { return Vec::new() };
+    replay_lines(&data, limit, Window { through: None, before: None, sidechain: true })
+}
+
+/// Which lines of a transcript are replayed.
+struct Window<'a> {
+    /// Up to this message, and it.
+    through: Option<&'a str>,
+    /// Only what was written before then (Unix seconds).
+    before: Option<f64>,
+    /// The lines of a side chain are the conversation (a subagent's own
+    /// transcript), not left out.
+    sidechain: bool,
+}
+
+/// Whether `event` is a message of the conversation shown, of `role`.
+fn is_message(event: &Value, role: &str, sidechain: bool) -> bool {
+    let hidden = ["isMeta", "isCompactSummary"].iter().any(|k| event[*k] == true);
+    (role == "user" || role == "assistant")
+        && (sidechain || event["isSidechain"] != true)
+        && !hidden
+        && event["message"].is_object()
+}
+
+fn replay_lines(data: &[u8], limit: usize, window: Window) -> Vec<FeedItem> {
+    let Window { through, before, sidechain } = window;
     let mut items = Vec::new();
     for line in data.split(|&b| b == b'\n') {
         let Ok(event) = serde_json::from_slice::<Value>(line) else { continue };
@@ -207,12 +235,7 @@ fn replay_lines(data: &[u8], limit: usize, through: Option<&str>, before: Option
             continue;
         }
         let role = event["type"].as_str().unwrap_or("");
-        if !(role == "user" || role == "assistant")
-            || event["isSidechain"] == true
-            || event["isMeta"] == true
-            || event["isCompactSummary"] == true
-            || !event["message"].is_object()
-        {
+        if !is_message(&event, role, sidechain) {
             continue;
         }
         let uuid = event["uuid"].as_str();

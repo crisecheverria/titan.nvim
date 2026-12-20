@@ -517,6 +517,32 @@ impl Host {
         }
     }
 
+    /// A session's workflow runs (`workflows`), or one agent's
+    /// conversation in one (`workflow_agent`: `run`, `agent`), read on a
+    /// thread from its conversation's folder (titan_core::workflows).
+    fn workflows(&mut self, client: u64, c: &Value) {
+        let (op, key) = (c["op"].as_str().unwrap_or_default(), c["session"].as_str().unwrap_or_default());
+        let req = c.get("req").cloned().unwrap_or(Value::Null);
+        let Some(h) = self.sessions.iter().find(|h| h.key == key) else {
+            return self.reply(client, json!({ "type": "error", "req": req, "op": op, "error": "There is no such session." }));
+        };
+        let s = &h.session;
+        let (Some(id), Some(cwd)) = (s.claude_session_id.clone().or_else(|| s.resume_id.clone()), s.cwd.clone()) else {
+            return self.reply(client, json!({ "type": op, "req": req, "runs": [], "text": "This session hasn't started a conversation yet." }));
+        };
+        let home = s.home.clone();
+        let agent = (op == "workflow_agent").then(|| (c["run"].as_str().unwrap_or_default().to_string(), c["agent"].as_str().unwrap_or_default().to_string()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let folder = titan_core::workflows::folder_of(&id, &cwd, &home);
+            let _ = tx.send(match agent {
+                None => json!({ "type": "workflows", "runs": folder.map(|f| titan_core::workflows::runs(&f)).unwrap_or_default() }),
+                Some((run, agent)) => json!({ "type": "workflow_agent", "text": titan_core::workflows::agent_text(folder.as_deref(), &run, &agent) }),
+            });
+        });
+        self.boards.push((client, req, rx));
+    }
+
     pub fn command(&mut self, client: u64, c: &Value) {
         let op = c["op"].as_str().unwrap_or_default();
         let key = c["session"].as_str().unwrap_or_default().to_string();
@@ -588,6 +614,10 @@ impl Host {
                     }),
                 );
             }
+            // The session's workflow runs, as Claude Code's /workflows
+            // would show them, which stream-json can't open: read from its
+            // conversation's folder (titan_core::workflows).
+            "workflows" | "workflow_agent" => self.workflows(client, c),
             "inbox" => {
                 let mut v = self.inbox();
                 v["req"] = req.clone();
@@ -763,9 +793,8 @@ impl Host {
                     SessionEvent::Fork(_, t) => ("fork", t),
                 };
                 let title = h.session.title.clone().unwrap_or_else(|| h.session.display_name());
-                // A worker's ending is its parent's news, told in its report.
-                if what == "waiting" || (what == "turn_ended" && h.parent.is_none()) {
-                    notices.push((h.key.clone(), title.clone(), if what == "waiting" { format!("Needs you: {text}") } else { format!("Finished ({text})") }));
+                if let Some(body) = notice_of(what, &text, h.parent.is_some()) {
+                    notices.push((h.key.clone(), title.clone(), body));
                 }
                 events.push(json!({ "type": "event", "t": now_ms(), "session": h.key, "title": title, "event": what, "text": text }));
             }
@@ -840,4 +869,15 @@ pub(crate) struct Start {
     /// A conversation to carry on.
     pub resume: Option<String>,
     pub kind: Kind,
+}
+
+/// What a notification says of a session's event `what`, if it tells one:
+/// it needs you, or it finished. A worker's ending is its parent's news,
+/// told in its report.
+fn notice_of(what: &str, text: &str, is_worker: bool) -> Option<String> {
+    match what {
+        "waiting" => Some(format!("Needs you: {text}")),
+        "turn_ended" if !is_worker => Some(format!("Finished ({text})")),
+        _ => None,
+    }
 }

@@ -1,5 +1,6 @@
 -- The keys of a feed and its prompt.
 
+local Drop = require("titan.drop")
 local F = require("titan.feed.base")
 
 function F:keys()
@@ -16,6 +17,25 @@ function F:keys()
   vim.keymap.set({ "i", "n" }, "<M-x>", function()
     self:attach(nil)
   end, { buffer = p, desc = "Titan: drop the attached files" })
+  -- A copied picture: a terminal pastes nothing for it, so <C-v> attaches
+  -- it, as in Claude Code. With no picture, <C-v> does what it always does.
+  -- In Neovide Cmd+V reaches Neovim (a terminal keeps it): it attaches a
+  -- picture too, or pastes the clipboard's text, as a paste.
+  local function picture(otherwise)
+    return function()
+      local path = Drop.clipboard_image()
+      if path then
+        return self:attach({ path })
+      end
+      otherwise()
+    end
+  end
+  vim.keymap.set({ "i", "n" }, "<C-v>", picture(function()
+    vim.api.nvim_feedkeys(vim.keycode("<C-v>"), "n", false)
+  end), { buffer = p, desc = "Titan: attach the copied picture" })
+  vim.keymap.set({ "i", "n" }, "<D-v>", picture(function()
+    vim.paste(Drop.clipboard_text(), -1)
+  end), { buffer = p, desc = "Titan: attach the copied picture, or paste" })
   for _, buf in ipairs({ b, p }) do
     vim.keymap.set({ "i", "n" }, "<C-c>", function()
       self:request({ op = "interrupt" })

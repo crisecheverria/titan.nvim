@@ -3,8 +3,82 @@
 -- quotes, or as a file:// URL; several at once, apart by spaces or lines.
 -- When all of a paste is such paths to files that are there, it is files
 -- to attach, not text.
+--
+-- A copied picture (a screenshot to the clipboard) is no paste at all: a
+-- terminal pastes only text, so with nothing but a picture on the
+-- clipboard it pastes nothing. D.clipboard_image saves it to a file to
+-- attach instead.
 
 local D = {}
+
+-- Writes the clipboard's picture as PNG to the path in argv; "none" when
+-- it holds none.
+local MAC_SAVE = [[
+on run argv
+  try
+    set png to the clipboard as «class PNGf»
+  on error
+    return "none"
+  end try
+  set f to open for access (POSIX file (item 1 of argv)) with write permission
+  set eof f to 0
+  write png to f
+  close access f
+  return "ok"
+end run
+]]
+
+-- The commands that write the clipboard's picture to stdout, on Linux.
+local LINUX_SAVE = {
+  { "wl-paste", "--no-newline", "--type", "image/png" },
+  { "xclip", "-selection", "clipboard", "-target", "image/png", "-out" },
+}
+
+local function run(argv)
+  local ok, job = pcall(vim.system, argv, { text = false })
+  if not ok then
+    return nil
+  end
+  local done = job:wait(3000)
+  return done.code == 0 and done.stdout or nil
+end
+
+local function save_linux(path)
+  for _, argv in ipairs(LINUX_SAVE) do
+    if vim.fn.executable(argv[1]) == 1 then
+      local png = run(argv)
+      if png and png:sub(2, 4) == "PNG" then
+        local f = io.open(path, "wb")
+        if f then
+          f:write(png)
+          f:close()
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+-- The clipboard's text, as lines.
+function D.clipboard_text()
+  return vim.fn.getreg("+", 1, true)
+end
+
+-- The clipboard's picture saved as a PNG file, its path; nil when the
+-- clipboard holds none.
+function D.clipboard_image()
+  local dir = vim.fn.stdpath("cache") .. "/titan/pasted"
+  vim.fn.mkdir(dir, "p")
+  local path = string.format("%s/pasted-%s.png", dir, os.date("%Y%m%d-%H%M%S"))
+  local saved
+  if vim.fn.has("mac") == 1 then
+    saved = vim.trim(run({ "osascript", "-e", MAC_SAVE, path }) or "") == "ok"
+  else
+    saved = save_linux(path)
+  end
+  return saved and vim.uv.fs_stat(path) and path or nil
+end
 
 -- file:// URL to a path: vim.uri on Neovim 0.13, vim.uri_to_fname before.
 local function from_url(url)

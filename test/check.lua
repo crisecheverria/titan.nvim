@@ -324,6 +324,31 @@ if not flood then
   check(table.concat(vim.api.nvim_buf_get_lines(feed.prompt, 0, -1, false)):find("look at these", 1, true) ~= nil, "an ordinary paste is still text")
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<M-x>", true, false, true), "x", false)
   check(feed.attached == nil and above() == "" and not vim.wo[vim.fn.win_findbuf(feed.prompt)[1]].winbar:find("📎", 1, true), "<M-x> removes them, from the bar too")
+  -- A copied picture: a terminal pastes nothing, <C-v> attaches it. The
+  -- clipboard here is the person's own: a stand-in for it.
+  local Drop = require("titan.drop")
+  local real = Drop.clipboard_image
+  Drop.clipboard_image = function() return png end
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<C-v>", true, false, true), "x", false)
+  check(feed.attached and #feed.attached == 1 and feed.attached[1] == png, "<C-v> attaches a copied picture: " .. vim.inspect(feed.attached))
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<M-x>", true, false, true), "x", false)
+  Drop.clipboard_image = function() return nil end
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<C-v>", true, false, true), "x", false)
+  check(feed.attached == nil and vim.api.nvim_get_mode().mode == "\22", "with no picture copied, <C-v> attaches nothing and does what it always does: " .. vim.api.nvim_get_mode().mode)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "x", false)
+  -- Cmd+V, which reaches Neovim in Neovide: a picture too, else the text.
+  Drop.clipboard_image = function() return png end
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<D-v>", true, false, true), "x", false)
+  check(feed.attached and #feed.attached == 1 and feed.attached[1] == png, "Cmd+V attaches a copied picture: " .. vim.inspect(feed.attached))
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<M-x>", true, false, true), "x", false)
+  Drop.clipboard_image = function() return nil end
+  local real_text = Drop.clipboard_text
+  Drop.clipboard_text = function() return { " and this" } end
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("A<D-v><Esc>", true, false, true), "x", false)
+  Drop.clipboard_text = real_text
+  local typed = table.concat(vim.api.nvim_buf_get_lines(feed.prompt, 0, -1, false))
+  check(feed.attached == nil and typed:find("look at these and this", 1, true) ~= nil, "with no picture, Cmd+V pastes the text: " .. typed)
+  Drop.clipboard_image = real
   vim.paste({ dropped }, -1)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<C-s>", true, false, true), "x", false)
   local function feed_text() return table.concat(vim.api.nvim_buf_get_lines(feed.buf, 0, -1, false), "\n") end
@@ -1009,6 +1034,57 @@ if not flood then
   end
   vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
   check(wait(2000, function() return mtext():find("      titan_do", 1, true) and mtext():find("      worker_start", 1, true) end), "<CR> shows a server's tools: " .. mtext())
+  vim.cmd("close")
+  titan.open(keys[2])
+
+  -- /workflows in the prompt: Claude Code's own screen for it can't open
+  -- here, so :Titan workflows shows the runs Claude Code keeps beside the
+  -- conversation, as they go; <CR> on an agent, its conversation.
+  local slug = vim.fn.resolve(project):gsub("[^%w-]", "-")
+  local conv = vim.env.CLAUDE_CONFIG_DIR .. "/projects/" .. slug .. "/fake-session"
+  local steps = conv .. "/subagents/workflows/wf_check-1"
+  vim.fn.mkdir(steps, "p")
+  vim.fn.mkdir(conv .. "/workflows/scripts", "p")
+  if vim.fn.filereadable(conv .. ".jsonl") == 0 then vim.fn.writefile({}, conv .. ".jsonl") end
+  vim.fn.writefile({ "export const meta = { name: 'code-change', phases: [{ title: 'Plan' }, { title: 'Build' }] }" }, conv .. "/workflows/scripts/code-change-wf_check-1.js")
+  local journal = {
+    vim.json.encode({ type = "started", agentId = "a1", label = "plan (fable)", phase = "Plan" }),
+    vim.json.encode({ type = "result", agentId = "a1", result = { summary = "Two steps, no edits." } }),
+    vim.json.encode({ type = "started", agentId = "a2", label = "build (opus)", phase = "Build" }),
+  }
+  vim.fn.writefile(journal, steps .. "/journal.jsonl")
+  local said = function(role, content) return vim.json.encode({ type = role, isSidechain = true, message = { role = role, content = content } }) end
+  vim.fn.writefile({ said("user", "Plan this change."), said("assistant", { { type = "text", text = "The plan: two steps." } }) }, steps .. "/agent-a1.jsonl")
+  vim.fn.writefile({ said("assistant", { { type = "tool_use", id = "t1", name = "Bash", input = { command = "cargo test" } } }) }, steps .. "/agent-a2.jsonl")
+  local pfeed = C.feeds[keys[2]]
+  vim.api.nvim_set_current_win(vim.fn.win_findbuf(pfeed.prompt)[1])
+  vim.api.nvim_buf_set_lines(pfeed.prompt, 0, -1, false, { "/workflows" })
+  vim.api.nvim_feedkeys(vim.keycode("<C-s>"), "x", false)
+  local wfbuf = vim.fn.bufnr("titan://workflows")
+  local function wftext() return wfbuf > 0 and table.concat(vim.api.nvim_buf_get_lines(wfbuf, 0, -1, false), "\n") or "" end
+  check(wait(5000, function()
+    wfbuf = vim.fn.bufnr("titan://workflows")
+    local t = wftext()
+    return t:find("code-change · running · Build", 1, true) and t:find("Plan → [Build]", 1, true)
+      and t:find("✓ plan (fable) · Plan  —  Two steps, no edits.", 1, true) and t:find("… build (opus) · Build  —  Bash: cargo test", 1, true)
+  end), "/workflows in the prompt opens :Titan workflows, the run as it goes: " .. wftext())
+  check(vim.api.nvim_buf_get_lines(pfeed.prompt, 0, -1, false)[1] == "", "and isn't sent to Claude")
+  -- The run goes on: the list follows without being asked.
+  table.insert(journal, vim.json.encode({ type = "result", agentId = "a2", result = { summary = "Built and tested." } }))
+  vim.fn.writefile(journal, steps .. "/journal.jsonl")
+  check(wait(5000, function() return wftext():find("✓ build (opus) · Build  —  Built and tested.", 1, true) end), "and follows it as it goes: " .. wftext())
+  for n, l in ipairs(vim.api.nvim_buf_get_lines(wfbuf, 0, -1, false)) do
+    if l:find("plan (fable)", 1, true) then vim.api.nvim_win_set_cursor(0, { n, 0 }) end
+  end
+  vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+  local abuf = vim.fn.bufnr("titan://workflow-agent")
+  local function atext() return abuf > 0 and table.concat(vim.api.nvim_buf_get_lines(abuf, 0, -1, false), "\n") or "" end
+  check(wait(5000, function()
+    abuf = vim.fn.bufnr("titan://workflow-agent")
+    return atext():find("User: Plan this change.", 1, true) and atext():find("Claude: The plan: two steps.", 1, true)
+  end), "<CR> on an agent shows its conversation: " .. atext())
+  vim.cmd("close")
+  vim.api.nvim_set_current_win(vim.fn.win_findbuf(wfbuf)[1])
   vim.cmd("close")
   titan.open(keys[2])
 end

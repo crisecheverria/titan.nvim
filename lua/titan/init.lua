@@ -12,8 +12,10 @@
 --   :Titan share         a cleaned copy to give someone (secrets, emails, home hidden)
 --   :Titan continue file a new session carrying on from a shared copy
 --   :Titan inbox         everything that needs you, answered in place
+--   :Titan workflows     the workflow runs of the session in view, live (/workflows in its prompt too)
 --   :Titan close         close the feed in view (the session goes on)
 --   :tab Titan, :vert Titan ...   open the session in a new tab or split
+--   :Titan side [left|right]  the session in a column at the side; again closes it
 --   :Titan stats         how late the feed in view draws
 --   :Titan spaces        the Spaces: open one's session, or its board
 --   :Titan space         a new Space: name, goal, project folder
@@ -68,6 +70,7 @@ M.set = from("sessions", "set")
 M.rename = from("sessions", "rename")
 M.stats = from("sessions", "stats")
 M.follow_open = from("sessions", "follow_open")
+M.side = from("side", "side")
 M.counts = from("list", "counts")
 M.statusline = from("list", "statusline")
 
@@ -76,11 +79,13 @@ M.read = from("share", "read")
 M.export = from("share", "export")
 M.continue_shared = from("share", "continue_shared")
 
--- The inbox, workers and MCP servers.
+-- The inbox, workers, workflows and MCP servers.
 M.inbox = from("inbox", "open")
 M.inbox_refresh = from("inbox", "refresh")
 M.workers = from("workers", "open")
 M.workers_draw = from("workers", "draw")
+M.workflows = from("workflows", "open")
+M.workflows_refresh = from("workflows", "refresh")
 M.mcp = from("mcp", "open")
 M.mcp_draw = from("mcp", "draw")
 M.mcp_refresh = from("mcp", "refresh")

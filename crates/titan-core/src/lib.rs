@@ -48,6 +48,7 @@ pub use titan_engine::where_is;
 pub mod transcript;
 pub mod triggers;
 pub mod workers;
+pub mod workflows;
 pub mod worker_tags;
 pub mod worktree;
 

@@ -62,6 +62,14 @@ local defaults = {
   -- layout, whole (as Snacks.picker.files opens), not its small one for
   -- choices; other pickers as they are.
   lists = nil,
+  -- :Titan side opens a session's feed and prompt in a column on this side
+  -- of the tab, "right" or "left" (:Titan side left|right moves it), this
+  -- wide: columns, or a share of the screen when 1 or less.
+  side = "right",
+  side_width = 0.4,
+  -- The prompt under a feed: this many rows tall when it opens. :resize
+  -- still changes it.
+  prompt_height = 6,
   -- An edit Claude asks to make opens before and after in a tab of its own,
   -- where a, A and d answer it.
   auto_diff = true,

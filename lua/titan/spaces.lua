@@ -17,8 +17,9 @@ local function space_label(sp)
 end
 
 -- The Spaces list's options: in Rex's palette (neorex), the name on top,
--- the goal under it, the state at the far end.
-local function space_opts(prompt)
+-- the goal under it, the state at the far end. `row_keys`: keys on a row,
+-- in Snacks' picker (Ask.list_opts).
+local function space_opts(prompt, row_keys)
   return Ask.list_opts({
     prompt = prompt,
     format_item = space_label,
@@ -34,7 +35,7 @@ local function space_opts(prompt)
         return sp.gone and "worktree gone" or sp.needs_you and "needs you" or sp.state or "not running"
       end,
     },
-  })
+  }, row_keys)
 end
 
 function S.open_space(id)
@@ -119,12 +120,25 @@ end
 
 
 -- The Spaces picker; `then_board` shows the chosen one's board instead of
--- its agent.
+-- its agent. x or d on a row (<C-x> while typing) deletes that Space, as
+-- :Titan space delete does, then the list is back.
 function S.spaces(then_board)
   if #State.spaces == 0 then
     return vim.notify("Titan: no Spaces yet. :Titan space makes one.")
   end
-  Ask.choose(State.spaces, space_opts("Titan Spaces"), function(sp)
+  local delete = {
+    normal = { "x", "d" },
+    insert = "<c-x>",
+    label = "delete",
+    run = function(sp)
+      S.delete_space(sp.id, function()
+        if #State.spaces > 0 then
+          S.spaces(then_board)
+        end
+      end)
+    end,
+  }
+  Ask.choose(State.spaces, space_opts("Titan Spaces", { delete }), function(sp)
     if not sp then
       return
     end
@@ -139,7 +153,9 @@ end
 -- A Space no longer used, out of the list after you say so: just the
 -- entry, or its worktree too (its session ends, what isn't committed there
 -- is lost, its branch keeps its commits). `id` nil: picked from the list.
-function S.delete_space(id)
+-- `after()` runs once it's answered: deleted, not, or nothing chosen.
+function S.delete_space(id, after)
+  after = after or function() end
   local function delete(sp)
     local choices = {
       {
@@ -161,14 +177,20 @@ function S.delete_space(id)
     table.insert(choices, { key = "no", label = "Don't delete" })
     Ask.confirm(("Titan · Delete Space %s?"):format(sp.name), choices, function(choice)
       if not choice or choice.key == "no" then
-        return
+        return after()
       end
       Client:request({ op = "delete_space", space = sp.id, worktree = choice.key == "tree" }, function(m)
         if m.type == "deleted" then
+          -- Out of the list now, not when titand next sends it: a list
+          -- shown again at once (after()) has it gone.
+          State.spaces = vim.tbl_filter(function(s)
+            return s.id ~= sp.id
+          end, State.spaces)
           vim.notify(("Titan: Space %s deleted"):format(sp.name))
         else
           vim.notify("Titan: " .. (m.error or "couldn't delete the Space"), vim.log.levels.ERROR)
         end
+        after()
       end)
     end)
   end

@@ -34,6 +34,7 @@ local subs = {
   continue = from("share", "continue_shared"),
   inbox = from("inbox", "open"),
   workers = from("workers", "open"),
+  workflows = from("workflows", "open"),
   mcp = from("mcp", "open"),
   spaces = function()
     require("titan.spaces").spaces()
@@ -45,6 +46,7 @@ local subs = {
       require("titan.spaces").new_space()
     end
   end,
+  side = from("side", "side"),
   board = from("spaces", "board"),
   browse = function(url)
     url = url ~= "" and url or vim.fn.expand("<cfile>")
@@ -112,6 +114,8 @@ return function()
         return vim.fn.getcompletion(lead, "dir")
       elseif line:match("^%S+%s+continue%s") then
         return vim.fn.getcompletion(lead, "file")
+      elseif line:match("^%S+%s+side%s") then
+        return starting({ "left", "right" }, lead)
       elseif line:match("^%S+%s+space%s") then
         return starting({ "delete" }, lead)
       end

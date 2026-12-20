@@ -30,7 +30,8 @@ local want = [[
   _reader_whole _state board build close connect continue_shared counts
   delete_space end_session export follow_open inbox inbox_refresh mcp mcp_draw
   mcp_refresh neorex new new_space next open open_space pick read rename
-  restart revive set setup spaces stats statusline tools workers workers_draw
+  restart revive set setup side spaces stats statusline tools workers workers_draw
+  workflows workflows_refresh
 ]]
 same(functions, want, "require(\"titan\")'s functions")
 
@@ -41,8 +42,8 @@ for name, value in pairs(titan.config) do
 end
 want = [[
   ask=f() auto_diff=true cmd={} drops=true follow_folder=true frame_ms=16
-  markdown=true neorex=true notify=true pictures=12 reader=mdd tools=true
-  view=mddog
+  markdown=true neorex=true notify=true pictures=12 prompt_height=6 reader=mdd side=right
+  side_width=0.4 tools=true view=mddog
 ]]
 same(options, want, "setup()'s options and their defaults")
 
@@ -53,7 +54,8 @@ C.request = function() end
 local subs = vim.fn.getcompletion("Titan ", "cmdline")
 want = [[
   board browse build close continue copy effort end export inbox mcp mode model
-  new next read rename restart share space spaces stats tools workers
+  new next read rename restart share side space spaces stats tools workers
+  workflows
 ]]
 same(subs, want, ":Titan's subcommands")
 same(vim.fn.getcompletion("Titan space ", "cmdline"), "delete", "and :Titan space's")
@@ -76,9 +78,9 @@ same(keys(feed.buf), [[
   n:<M-g> i:<C-C> i:<M-a> i:<M-A> i:<M-d> i:<M-b> i:<M-g>
 ]], "the feed's keys")
 same(keys(feed.prompt), [[
-  n:<CR> n:<C-S> n:<M-CR> n:<M-x> n:<C-C> n:<M-a> n:<M-A> n:<M-d> n:<M-b>
-  n:<M-g> i:<C-S> i:<M-CR> i:<M-x> i:<C-C> i:<M-a> i:<M-A> i:<M-d> i:<M-b>
-  i:<M-g> i:@ i:/
+  n:<CR> n:<C-S> n:<M-CR> n:<M-x> n:<C-V> n:<D-v> n:<C-C> n:<M-a> n:<M-A>
+  n:<M-d> n:<M-b> n:<M-g> i:<C-S> i:<M-CR> i:<M-x> i:<C-V> i:<D-v> i:<C-C>
+  i:<M-a> i:<M-A> i:<M-d> i:<M-b> i:<M-g> i:@ i:/
 ]], "the prompt's")
 same({ vim.bo[feed.prompt].omnifunc }, "v:lua.require'titan.feed'.omnifunc", "its completion")
 
@@ -93,6 +95,7 @@ end
 panel(titan.inbox, "titan://inbox titaninbox", "n:<CR> n:a n:A n:d n:c n:r n:q n:1 n:2 n:3 n:4 n:5 n:6 n:7 n:8 n:9")
 panel(titan.workers, "titan://workers titanworkers", "n:<CR> n:x n:q")
 panel(titan.mcp, "titan://mcp titanmcp", "n:<CR> n:s n:r n:q")
+panel(titan.workflows, "titan://workflows titanworkflows", "n:<CR> n:r n:q")
 want = "n:r n:o n:q"
 panel(function() titan.board("sp1") end, "titan://board titanboard", want)
 

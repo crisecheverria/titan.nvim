@@ -72,6 +72,12 @@ function F:send(queue)
   if waiting then
     return self:to_pending(waiting, row)
   end
+  -- /workflows is a screen of Claude Code's own terminal, which a session
+  -- here can't open: :Titan workflows shows the same, in its place.
+  if text:match("^%s*/workflows%s*$") and #files == 0 then
+    vim.api.nvim_buf_set_lines(self.prompt, 0, -1, false, {})
+    return vim.cmd("Titan workflows")
+  end
   vim.api.nvim_buf_set_lines(self.prompt, 0, -1, false, {})
   self:request({ op = queue and "queue" or "send", text = text, attachments = #files > 0 and files or nil })
   self:attach(nil)

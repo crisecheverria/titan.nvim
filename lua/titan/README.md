@@ -54,9 +54,9 @@ No sessions, no windows of Titan's.
 | `run` | Runs a command, waiting for it or not |
 | `rex` | Rex's panes, through its own command |
 | `mddog` | The files mddog shows, and pictures as links it draws |
-| `panel` | A small buffer of rows with keys: the inbox, workers, MCP, a board |
+| `panel` | A small buffer of rows with keys: the inbox, workers, workflows, MCP, a board |
 | `own_ui` | `vim.ui` as it was before neorex took it |
-| `drop` | A paste that is only paths to files |
+| `drop` | A paste that is only paths to files; a copied picture saved to attach |
 
 ## 2. Talking to titand
 
@@ -110,9 +110,11 @@ No sessions, no windows of Titan's.
 | Module | What it is for |
 |---|---|
 | `sessions` | Opening, starting, naming, setting, ending sessions |
+| `side` | `:Titan side`: a session in a column at the left or right |
 | `share` | Reading, exporting, sharing and carrying on a conversation |
 | `inbox` | `:Titan inbox` |
 | `workers` | `:Titan workers` |
+| `workflows` | `:Titan workflows`: the workflow runs Claude Code's `/workflows` would show |
 | `mcp` | `:Titan mcp` |
 | `spaces` | Spaces and their board |
 | `notices` | What comes unasked: a session finished, needs you, or asks to run a command |

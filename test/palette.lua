@@ -1,6 +1,6 @@
 -- Where titan.nvim asks (Rex's palette under neorex, else vim.ui), and what,
 -- headless, without titand.
--- nvim --headless -u NONE -l test/palette.lua [neorex|elsewhere|stays]   (all without)
+-- nvim --headless -u NONE -l test/palette.lua [neorex|elsewhere|stays|snacks]   (all without)
 local here = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
 vim.opt.rtp:prepend(here)
 local titan = require("titan")
@@ -176,6 +176,54 @@ if not only or only == "elsewhere" then
   vim.g.neorex = true
   titan.config.neorex = false
   everything("Neovim", "with neorex = false")
+end
+
+-- Snacks' picker, when installed: the Spaces list says x/d delete in its
+-- title, and x on a row asks to delete that Space, then the list is back
+-- without it.
+local function snacks_keys()
+  local path = vim.fn.globpath(vim.fn.stdpath("data") .. "/site/pack/*/*", "snacks.nvim", false, true)[1]
+    or vim.fn.globpath(vim.fn.stdpath("data") .. "/lazy", "snacks.nvim", false, true)[1]
+  if not path then
+    return print("skip Snacks isn't installed: x/d on the Spaces list not checked")
+  end
+  vim.g.neorex = nil
+  vim.opt.rtp:prepend(path)
+  require("snacks").setup({ picker = { enabled = true } })
+  local asked, sent = {}, {}
+  vim.ui.select = require("snacks").picker.select
+  C.request = function(_, msg, cb)
+    sent[#sent + 1] = msg
+    if cb then cb({ type = "deleted" }) end
+  end
+  C.spaces = {
+    { id = "sp1", name = "dark-mode", goal = "A dark theme", state = "idle" },
+    { id = "sp2", name = "ai-lab", goal = "Try things", state = "idle" },
+  }
+  titan.config.ask = function(prompt, choices, done)
+    asked[#asked + 1] = prompt
+    done(choices[1])
+  end
+  titan.spaces()
+  vim.wait(2000, function() return #Snacks.picker.get() > 0 end)
+  local picker = Snacks.picker.get()[1]
+  check(picker and tostring(picker.title):find("x/d", 1, true) and tostring(picker.title):find("delete", 1, true),
+    "with Snacks, the Spaces list's title says x/d delete: " .. tostring(picker and picker.title))
+  vim.wait(1000, function() return picker and #picker:items() == 2 end)
+  vim.cmd("stopinsert")
+  vim.wait(200)
+  vim.api.nvim_feedkeys("x", "mx", false)
+  vim.wait(2000, function() return #sent > 0 end)
+  vim.wait(1000, function() return #Snacks.picker.get() > 0 end)
+  local again = Snacks.picker.get()[1]
+  check(asked[1] == "Titan · Delete Space dark-mode?" and vim.deep_equal(sent, { { op = "delete_space", space = "sp1", worktree = false } }),
+    "x on a row asks to delete that Space: " .. vim.inspect(asked))
+  check(again and #again:items() == 1 and #C.spaces == 1, "and the list is back without it")
+  if again then again:close() end
+  titan.config.ask = default_ask
+end
+if not only or only == "snacks" then
+  snacks_keys()
 end
 
 if failed > 0 then

@@ -1,6 +1,7 @@
 -- A feed's windows: the feed, its prompt under it, and the focus between
 -- them.
 
+local Config = require("titan.config")
 local Markdown = require("titan.markdown")
 local Parked = require("titan.feed.parked")
 local Reader = require("titan.reader")
@@ -57,8 +58,10 @@ function F:keep_prompt_focus(win)
   })
 end
 
--- The prompt's window: this many lines.
-local PROMPT_HEIGHT = 6
+-- The prompt's window: this many lines (`prompt_height`).
+local function prompt_height()
+  return math.max(1, tonumber(Config.values.prompt_height) or 6)
+end
 
 -- The prompt's height stays when Neovim evens out windows: a terminal
 -- resized, a split opened or closed. :resize still changes it. Only this
@@ -118,7 +121,7 @@ function F:show(opts)
     vim.api.nvim_win_set_buf(pwin, self.prompt)
     fix_height(pwin)
   else
-    vim.cmd("belowright " .. PROMPT_HEIGHT .. "split")
+    vim.cmd("belowright " .. prompt_height() .. "split")
     pwin = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(pwin, self.prompt)
     fix_height(pwin)
@@ -129,7 +132,7 @@ function F:show(opts)
   -- looks. One set up before keeps the height it was given.
   if not vim.w[pwin].titan_prompt_set then
     vim.w[pwin].titan_prompt_set = true
-    vim.api.nvim_win_set_height(pwin, PROMPT_HEIGHT)
+    vim.api.nvim_win_set_height(pwin, prompt_height())
     vim.wo[pwin].winbar = F.PROMPT_BAR
     vim.wo[pwin].number = false
     vim.wo[pwin].relativenumber = false

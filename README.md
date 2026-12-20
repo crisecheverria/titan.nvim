@@ -103,10 +103,11 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 | `:Titan continue <file>` | Starts a session that carries on from a shared copy; its first message waits in the prompt |
 | `:Titan inbox` | Everything that needs you, across sessions, most pressing first |
 | `:Titan space` | Makes a Space: asks its name, its goal and the project folder |
-| `:Titan spaces` | The Spaces: picks one and opens its session |
+| `:Titan spaces` | The Spaces: picks one and opens its session. With Snacks' picker, `x` or `d` on a row (`<C-x>` while typing) deletes that Space |
 | `:Titan space delete` | Takes a Space no longer used out of the list; asks whether its worktree goes too |
 | `:Titan board` | Where the work stands in the Space in view (or one you pick) |
 | `:Titan workers` | The session in view's summary, its workers and its timers and watches |
+| `:Titan workflows` | The workflow runs of the session in view, live: each run's phase and every agent's state and last step. `<CR>` on an agent shows its conversation, `r` refreshes. `/workflows` in the prompt opens it too |
 | `:Titan mcp` | The session in view's MCP servers, as Claude reported them when it started: connected (✓), needs sign-in (⚑), failed (✗). `<CR>` shows a server's tools; `s` opens `claude` with `/mcp` in the session's folder, as its account, to sign in (the session picks the server up once restarted) |
 | `:Titan restart` | Ends titand and starts the build on disk, as after a rebuild. Sessions keep running, and the feeds open come back |
 | `:Titan build` | Builds titand and its helpers in the plugin's folder (`cargo build --release`), as after an update; then `:Titan restart`. On Neovim 0.12+ a progress message says which crate it compiles |
@@ -115,6 +116,7 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 | `:Titan end` | Ends the session in view |
 | `:Titan stats` | Shows how late the feed in view is drawing |
 | `:Titan browse [url]` | Opens `url`, or the one under the cursor, in your own browser |
+| `:Titan side [left\|right]` | Opens the session in view (or one you pick) in a column at the side of the tab, its prompt under it, as chat sidebars sit beside the code; again closes it. `left` or `right` opens it there, or moves it. The column keeps its width (`side_width`) when windows even out |
 
 Opening a session from a feed or its prompt replaces what's there, so the
 feed and its prompt keep one place on screen. To give a session a place of
@@ -130,6 +132,7 @@ In the prompt box:
 | `<C-s>` (or `<CR>` in normal mode) | Sends the message |
 | `<M-CR>` | Sends it after the current turn ends |
 | `<M-x>` | Removes the files dropped on the prompt |
+| `<C-v>` | Attaches a copied picture (a screenshot on the clipboard); with none, `<C-v>` as always. In Neovide `<D-v>` (Cmd+V) too, which pastes the text when no picture is copied. macOS, or Linux with `wl-paste` or `xclip` |
 | `<C-c>` | Interrupts |
 | `<M-a>` / `<M-A>` / `<M-d>` | Allows once, allows always, or denies what waits on you, without leaving the prompt (in the feed too) |
 | `<M-g>` | Goes to what waits on you: its change for an edit, else its line in the feed |
@@ -429,6 +432,9 @@ require("titan").setup({
   neorex = true,         -- under neorex, sessions show in mddog panes, and edits, :tab Titan and :Titan share open as panes
   tools = true,          -- :Titan tools may download its pinned mdd and neorex; false: never, the PATH's
   lists = nil,           -- added to vim.ui.select's options for :Titan and :Titan spaces; nil: with Snacks, your picker layout, whole
+  side = "right",        -- :Titan side's column: "right" or "left" (:Titan side left|right moves it)
+  side_width = 0.4,      -- its width: columns, or a share of the screen when 1 or less
+  prompt_height = 6,     -- the prompt's rows when it opens; :resize still changes it
   auto_diff = true,      -- an edit Claude asks to make opens before/after in a tab
   -- ask = function(prompt, choices, done) ... end: how questions are put to you
 })

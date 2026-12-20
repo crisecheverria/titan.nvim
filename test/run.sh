@@ -12,6 +12,7 @@ if [ "$1" != flood ]; then
   nvim --headless -u NONE -l "$here/architecture.lua"
   nvim --headless -u NONE -l "$here/architecture_breaks.lua"
   nvim --headless -u NONE -l "$here/api.lua"
+  nvim --headless -u NONE -l "$here/side.lua"
   nvim --headless -u NONE -l "$here/work.lua"
   nvim --headless -u NONE -l "$here/tools.lua"
   nvim --headless -u NONE -l "$here/reader.lua"
