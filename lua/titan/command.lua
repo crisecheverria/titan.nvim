@@ -39,11 +39,11 @@ local subs = {
   spaces = function(_, how)
     require("titan.spaces").spaces(nil, how)
   end,
-  -- :Titan space: a new Space; delete; <n>, next, prev, last: go to one.
+  -- :Titan space (or space new): a new Space; delete; <n>, next, prev, last: go to one.
   space = function(rest, how)
     if rest == "delete" then
       require("titan.spaces").delete_space()
-    elseif rest == "" then
+    elseif rest == "" or rest == "new" then
       require("titan.spaces").new_space()
     elseif rest:match("^%d+$") then
       require("titan.tabs").go(tonumber(rest), how)
@@ -165,7 +165,7 @@ return function()
       elseif line:match("^%S+%s+side%s") then
         return starting({ "left", "right" }, lead)
       elseif line:match("^%S+%s+space%s") then
-        return starting({ "delete", "last", "next", "prev" }, lead)
+        return starting({ "delete", "last", "new", "next", "prev" }, lead)
       end
       return starting(vim.tbl_keys(subs), lead)
     end,

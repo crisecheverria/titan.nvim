@@ -102,7 +102,7 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 | `:Titan share` | Opens a cleaned copy to give someone: secrets, emails, your home folder and login hidden |
 | `:Titan continue <file>` | Starts a session that carries on from a shared copy; its first message waits in the prompt |
 | `:Titan inbox` | Everything that needs you, across sessions, most pressing first |
-| `:Titan space` | Makes a Space: asks its name, its goal and the project folder |
+| `:Titan space`, `:Titan space new` | Makes a Space: asks its name, its goal and the project folder |
 | `:Titan spaces` | The Spaces: picks one and opens its session, in the Space's own tab page. With Snacks' picker, `x` or `d` on a row (`<C-x>` while typing) deletes that Space |
 | `:Titan space <n>` | Goes to Space number n, as the Spaces strip numbers them |
 | `:Titan space next\|prev\|last` | Goes to the next Space, the one before, or back to the last one you were in |

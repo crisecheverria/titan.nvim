@@ -18,7 +18,7 @@
 --   :Titan side [left|right]  the session in a column at the side; again closes it
 --   :Titan stats         how late the feed in view draws
 --   :Titan spaces        the Spaces: open one's session, or its board
---   :Titan space         a new Space: name, goal, project folder
+--   :Titan space [new]   a new Space: name, goal, project folder
 --   :Titan space delete  a Space no longer used, out of the list
 --   :Titan space <n>     go to Space n (its own tab page, in its worktree)
 --   :Titan space next|prev|last  the next Space, the one before, the last one you were in

@@ -150,6 +150,15 @@ check(notes[1] and notes[1]:find("no Space 9", 1, true), "and it says so: " .. v
 notes = {}
 vim.cmd("Titan space some words")
 check(notes[1] and notes[1]:find("no :Titan space some words", 1, true), "other words: no such subcommand: " .. vim.inspect(notes))
+-- :Titan space new: a new Space, as :Titan space; and it completes.
+local Spaces = require("titan.spaces")
+local made, real_new = 0, Spaces.new_space
+Spaces.new_space = function() made = made + 1 end
+vim.cmd("Titan space new")
+vim.cmd("Titan space")
+Spaces.new_space = real_new
+check(made == 2, ":Titan space new and :Titan space both make a Space: " .. made)
+check(vim.tbl_contains(vim.fn.getcompletion("Titan space ne", "cmdline"), "new"), ":Titan space completes new: " .. vim.inspect(vim.fn.getcompletion("Titan space ne", "cmdline")))
 
 -- Two jumps in a row, the first answered late: you end on the second.
 -- Space 1's tab closed first, so both ask titand.

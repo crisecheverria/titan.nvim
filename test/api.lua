@@ -60,7 +60,7 @@ want = [[
   workflows
 ]]
 same(subs, want, ":Titan's subcommands")
-same(vim.fn.getcompletion("Titan space ", "cmdline"), "delete last next prev", "and :Titan space's")
+same(vim.fn.getcompletion("Titan space ", "cmdline"), "delete last new next prev", "and :Titan space's")
 
 -- The Space keys: none unless space_keys = true, and gone again after.
 local function space_keys()
