@@ -6,6 +6,7 @@
 - `require("titan").tabline_spaces()`: every Space by number with its state (⚑ needs you, … working, ✓ ready, ! error, ○ not running, ✗ worktree gone), the one in view named, for your tabline. Cached, made again when Spaces, sessions or the tab change.
 - `:Titan space <n>`, `:Titan space next|prev|last` go from Space to Space (`go_space`, `next_space`, `prev_space`, `last_space` from Lua). `space_keys = true` sets `<C-1>`..`<C-9>`, `<C-,>`, `<C-.>` and `` <C-`> `` for them. `:Titan space` followed by other words now says there is no such subcommand instead of starting a new Space.
 - `:Titan space new` makes a Space too, as `:Titan space` does, and completes after `:Titan space`.
+- `:tab` or `:vert` before `:Titan space next|prev|last` or `:Titan board` no longer leaves an empty tab or split behind (and next and prev count from the Space in view, not from that empty tab).
 - While a Space is in view, the window title is `Space: session title` (with `'title'` on); `space_title = false` turns it off.
 - `:Titan` lists your Spaces first, by their number and mark in the strip and without "Space: " in front, and picking one goes to its tab page; the sessions of deleted Spaces come last, marked "Space deleted". The list is in columns, and a worktree shows as `project · branch`.
 - A Space's session named after it no longer says the name twice in the window title.

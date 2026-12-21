@@ -143,6 +143,15 @@ check(vim.api.nvim_get_current_tabpage() == tab5, "prev_space before the first: 
 titan.last_space()
 check(vim.t.titan_space == "s1", "last_space")
 local tabs = #vim.api.nvim_list_tabpages()
+-- :tab and :vert make no empty place first: next goes from the Space in view.
+vim.cmd("tab Titan space next")
+vim.cmd("stopinsert")
+check(#vim.api.nvim_list_tabpages() == tabs and vim.t.titan_space == "s2", ":tab Titan space next: Space 2, no empty tab: " .. #vim.api.nvim_list_tabpages() .. " " .. tostring(vim.t.titan_space))
+local wins = #vim.api.nvim_tabpage_list_wins(0)
+vim.cmd("vert Titan space prev")
+vim.cmd("stopinsert")
+check(#vim.api.nvim_list_tabpages() == tabs and vim.t.titan_space == "s1", ":vert Titan space prev: back to Space 1, no split: " .. tostring(vim.t.titan_space))
+check(#vim.api.nvim_tabpage_list_wins(0) <= wins + 1, "and no split left in Space 2's tab")
 notes = {}
 vim.cmd("Titan space 9")
 check(#vim.api.nvim_list_tabpages() == tabs and vim.t.titan_space == "s1", ":Titan space 9: nothing moves")

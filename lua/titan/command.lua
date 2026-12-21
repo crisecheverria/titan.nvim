@@ -115,13 +115,24 @@ local function starting(words, lead)
   end, words)
 end
 
+-- :Titan space next|prev|last and :Titan board go to a Space's own tab
+-- page (the board: the one in view's), whatever :tab or :vert says.
+local function goes_to_tab(sub, rest)
+  return sub == "board" or (sub == "space" and (rest == "next" or rest == "prev" or rest == "last"))
+end
+
 -- Makes the :Titan command, and the Space keys when they are on.
 return function()
   space_keys()
   vim.api.nvim_create_user_command("Titan", function(o)
-    -- :tab Titan, :vert Titan, :split Titan: a place of its own first.
+    local sub, rest = o.args:match("^(%S*)%s*(.*)$")
+    -- :tab Titan, :vert Titan, :split Titan: a place of its own first;
+    -- not for those that go to a Space's own tab page, which would leave
+    -- that place empty behind.
     local before = vim.api.nvim_get_current_win()
-    if o.smods.tab ~= -1 then
+    if goes_to_tab(sub, rest) then
+      -- no place made
+    elseif o.smods.tab ~= -1 then
       -- Under neorex (one tab page) a pane beside instead of a tab.
       vim.cmd(Config.neorex() and "botright vnew" or "tabnew")
     elseif o.smods.vertical then
@@ -129,7 +140,6 @@ return function()
     elseif o.smods.horizontal or o.smods.split ~= "" then
       vim.cmd("split")
     end
-    local sub, rest = o.args:match("^(%S*)%s*(.*)$")
     if sub == "" then
       -- The place made for it goes again when nothing came to it: the
       -- list closed, or the session picked was already open elsewhere.
