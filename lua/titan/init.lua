@@ -20,6 +20,8 @@
 --   :Titan spaces        the Spaces: open one's session, or its board
 --   :Titan space         a new Space: name, goal, project folder
 --   :Titan space delete  a Space no longer used, out of the list
+--   :Titan space <n>     go to Space n (its own tab page, in its worktree)
+--   :Titan space next|prev|last  the next Space, the one before, the last one you were in
 --   :Titan board         where the work stands in the Space in view
 --   :Titan browse [url]  opens url (or the one under the cursor) in your browser
 --   :Titan tools         mddog's reader and neorex, pinned: installs them, says where
@@ -27,6 +29,7 @@
 --
 -- require("titan").statusline() gives "⚑ 2 · ● 1 · … 3" (need you · have
 -- news · working); require("titan").counts() gives the three numbers.
+-- require("titan").tabline_spaces() gives the Spaces strip, for a tabline.
 -- titand is started when nothing answers on its socket.
 --
 -- This file is what others call: each function below and the module it
@@ -37,6 +40,10 @@ local Client = require("titan.client")
 local Config = require("titan.config")
 -- Listens from the start: a session may ask before anything is opened.
 require("titan.notices")
+-- So does the Spaces strip: it follows the tab in view.
+require("titan.strip")
+-- And a Space's tab page, for a Space picked in :Titan's list.
+require("titan.tabs")
 
 -- The options, read and changed as `require("titan").config`.
 local M = setmetatable({}, {
@@ -96,6 +103,11 @@ M.new_space = from("spaces", "new_space")
 M.open_space = from("spaces", "open_space")
 M.delete_space = from("spaces", "delete_space")
 M.board = from("spaces", "board")
+M.tabline_spaces = from("strip", "tabline")
+M.go_space = from("tabs", "go")
+M.next_space = from("tabs", "next")
+M.prev_space = from("tabs", "prev")
+M.last_space = from("tabs", "last")
 
 -- titand, and the programs beside Neovim.
 M.connect = Client.connect

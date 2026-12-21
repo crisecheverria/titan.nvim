@@ -66,6 +66,8 @@ No sessions, no windows of Titan's.
 | `build` | `:Titan build` |
 | `list` | The sessions as last listed: order, counts, the one in view |
 | `conversation` | A session's whole conversation as Markdown |
+| `strip` | The Spaces strip for the tabline, the window title, and which Space is in view |
+| `progress` | Neovide's progress bar while the session in view works |
 
 ## 3. The conversation outside Neovim
 
@@ -117,6 +119,7 @@ No sessions, no windows of Titan's.
 | `workflows` | `:Titan workflows`: the workflow runs Claude Code's `/workflows` would show |
 | `mcp` | `:Titan mcp` |
 | `spaces` | Spaces and their board |
+| `tabs` | A tab page for each Space; going from one to another |
 | `notices` | What comes unasked: a session finished, needs you, or asks to run a command |
 | `revive` | Titan's windows after `:restart` or a session file |
 

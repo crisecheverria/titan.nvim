@@ -28,10 +28,11 @@ for name, value in pairs(titan) do
 end
 local want = [[
   _reader_whole _state board build close connect continue_shared counts
-  delete_space end_session export follow_open inbox inbox_refresh mcp mcp_draw
-  mcp_refresh neorex new new_space next open open_space pick read rename
-  restart revive set setup side spaces stats statusline tools workers workers_draw
-  workflows workflows_refresh
+  delete_space end_session export follow_open go_space inbox inbox_refresh
+  last_space mcp mcp_draw mcp_refresh neorex new new_space next next_space open
+  open_space pick prev_space read rename restart revive set setup side spaces
+  stats statusline tabline_spaces tools workers workers_draw workflows
+  workflows_refresh
 ]]
 same(functions, want, "require(\"titan\")'s functions")
 
@@ -42,8 +43,9 @@ for name, value in pairs(titan.config) do
 end
 want = [[
   ask=f() auto_diff=true cmd={} drops=true follow_folder=true frame_ms=16
-  markdown=true neorex=true notify=true pictures=12 prompt_height=6 reader=mdd side=right
-  side_width=0.4 tools=true view=mddog
+  markdown=true neorex=true notify=true pictures=12 progress=true prompt_height=6 reader=mdd side=right
+  side_width=0.4 space_keys=false space_tabs=true space_title=true tools=true
+  view=mddog
 ]]
 same(options, want, "setup()'s options and their defaults")
 
@@ -58,7 +60,26 @@ want = [[
   workflows
 ]]
 same(subs, want, ":Titan's subcommands")
-same(vim.fn.getcompletion("Titan space ", "cmdline"), "delete", "and :Titan space's")
+same(vim.fn.getcompletion("Titan space ", "cmdline"), "delete last next prev", "and :Titan space's")
+
+-- The Space keys: none unless space_keys = true, and gone again after.
+local function space_keys()
+  local out = {}
+  for _, mode in ipairs({ "n", "i", "t" }) do
+    for _, lhs in ipairs({ "<C-1>", "<C-9>", "<C-,>", "<C-.>", "<C-`>" }) do
+      if vim.fn.maparg(lhs, mode) ~= "" then out[#out + 1] = mode .. ":" .. lhs end
+    end
+  end
+  return #out > 0 and out or { "none" }
+end
+same(space_keys(), "none", "no Space keys by default")
+titan.setup({ space_keys = true })
+same(space_keys(), [[
+  n:<C-1> n:<C-9> n:<C-,> n:<C-.> n:<C-`> i:<C-1> i:<C-9> i:<C-,> i:<C-.> i:<C-`>
+  t:<C-1> t:<C-9> t:<C-,> t:<C-.> t:<C-`>
+]], "space_keys = true sets them")
+titan.setup({ space_keys = false })
+same(space_keys(), "none", "and a later setup() without them takes them away")
 
 -- A buffer's keys, as mode:lhs.
 local function keys(buf)

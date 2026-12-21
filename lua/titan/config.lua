@@ -70,6 +70,24 @@ local defaults = {
   -- The prompt under a feed: this many rows tall when it opens. :resize
   -- still changes it.
   prompt_height = 6,
+  -- Opening a Space (:Titan spaces, :Titan space <n>) goes to a tab page of
+  -- its own, in the Space's worktree, made the first time; its session, board
+  -- and terminals stay there. Not under neorex, which has one tab page.
+  -- false: the Space's session opens in the window you are in.
+  space_tabs = true,
+  -- true: <C-1>..<C-9> go to Space 1..9, <C-,> and <C-.> to the one before
+  -- and after, <C-`> back to the last one, in normal, insert and terminal
+  -- mode. These keys reach Neovim in Neovide, kitty and Ghostty, not in
+  -- most other terminals. A config that runs :mapclear after setup() takes
+  -- them away again: map them yourself then (:Titan space <n>|prev|next|last).
+  space_keys = false,
+  -- While a Space is in view, the window title ('titlestring') is
+  -- "Space: session title"; it shows when 'title' is on. false: left alone.
+  space_title = true,
+  -- In Neovide, its progress bar (a thin line along the top of the window)
+  -- fills while the session in view works, and runs out when the turn ends
+  -- or the session waits on you. false: no bar.
+  progress = true,
   -- An edit Claude asks to make opens before and after in a tab of its own,
   -- where a, A and d answer it.
   auto_diff = true,

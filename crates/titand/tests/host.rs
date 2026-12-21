@@ -524,8 +524,11 @@ fn a_session_opens_reads_and_types_into_a_pane_in_rex() {
     let quiet = Instant::now() + Duration::from_millis(3500);
     tick_until(&mut host, &tools, 10., "a quiet moment", || Instant::now() > quiet);
     read_once(&mut host);
-    std::fs::write(format!("{}.shown", rex_log.display()), "$ echo hi\nhi\n$ npm test\nERROR: cart is empty\nok then\n").unwrap();
-    std::fs::write(format!("{}.exit", rex_log.display()), "1").unwrap();
+    // The new output and how the command ended, both at once: a watcher
+    // reading between two writes would see the error without the exit.
+    let next = format!("{}.pane.next", rex_log.display());
+    std::fs::write(&next, json!({ "shown": "$ echo hi\nhi\n$ npm test\nERROR: cart is empty\nok then\n", "exit": 1 }).to_string()).unwrap();
+    std::fs::rename(&next, format!("{}.pane", rex_log.display())).unwrap();
     c.mark();
     let told = c.until_with(&mut host, Some(&tools), 20., "the pane's output in the feed", |v| {
         v["session"] == json!(key) && v["type"] == "append" && v["items"].as_array().unwrap().iter().any(|i| i["kind"] == "user" && i["text"].as_str().is_some_and(|t| t.contains("Pane output")))

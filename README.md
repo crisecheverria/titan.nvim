@@ -89,7 +89,7 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 
 | | |
 |---|---|
-| `:Titan` | The session list: those that need you first (⚑), then those with news (●), then the newest. Opening a session puts its feed and prompt in the session's folder, so file links, `:!git` and the statusline there match it: only those two buffers on Neovim 0.13 (`:bcd`), the whole tab before (`:tcd`). `follow_folder = "tab"` always moves the tab; `false` turns it off |
+| `:Titan` | The session list, in columns: those that need you first (⚑), then your Spaces by number (named and marked as in the Spaces strip; picking one goes to its tab page), then those with news (●), then the newest, and last the sessions of Spaces you deleted, marked "Space deleted". A worktree shows as `project · branch`. Opening a session puts its feed and prompt in the session's folder, so file links, `:!git` and the statusline there match it: only those two buffers on Neovim 0.13 (`:bcd`), the whole tab before (`:tcd`). `follow_folder = "tab"` always moves the tab; `false` turns it off |
 | `:Titan new [dir]` | Starts a new session in `dir`; without one, asks which folder (Neovim's, to start with) |
 | `:Titan next` | Opens the next session that needs you or has news |
 | `:Titan rename [title]` | Renames the session in view, or asks for the new name |
@@ -103,7 +103,9 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 | `:Titan continue <file>` | Starts a session that carries on from a shared copy; its first message waits in the prompt |
 | `:Titan inbox` | Everything that needs you, across sessions, most pressing first |
 | `:Titan space` | Makes a Space: asks its name, its goal and the project folder |
-| `:Titan spaces` | The Spaces: picks one and opens its session. With Snacks' picker, `x` or `d` on a row (`<C-x>` while typing) deletes that Space |
+| `:Titan spaces` | The Spaces: picks one and opens its session, in the Space's own tab page. With Snacks' picker, `x` or `d` on a row (`<C-x>` while typing) deletes that Space |
+| `:Titan space <n>` | Goes to Space number n, as the Spaces strip numbers them |
+| `:Titan space next\|prev\|last` | Goes to the next Space, the one before, or back to the last one you were in |
 | `:Titan space delete` | Takes a Space no longer used out of the list; asks whether its worktree goes too |
 | `:Titan board` | Where the work stands in the Space in view (or one you pick) |
 | `:Titan workers` | The session in view's summary, its workers and its timers and watches |
@@ -356,9 +358,80 @@ and the change since it started.
 | `o` | Opens the Space's session |
 | `q` | Closes it |
 
+A board opens in its Space's tab page.
+
 The worktree stays when its session ends. When the work is merged, remove
 it with `git worktree remove`. titand keeps its Spaces in `spaces.json`,
 beside its state.
+
+### A tab page for each Space
+
+Opening a Space (`:Titan spaces`, `:Titan space <n>`) goes to a tab page of
+its own, made the first time, with `:tcd` to the Space's worktree (even
+with `follow_folder = false`). Its session, its board and the terminals you
+open there stay in it; opening the Space again goes back to that tab. The
+tab you came from keeps its folder. `:vert Titan spaces` and `:split Titan
+spaces` open the Space in the split they make; `:tab Titan spaces` opens it
+in a new tab, which becomes the Space's tab if it has none yet. Under
+[neorex](#neorex), which has one tab page, the Space opens where you are.
+`space_tabs = false` turns the tab pages off: the Space opens in the window
+you are in, as before.
+
+`:Titan space 2` goes to Space 2, `:Titan space next` and `prev` to the one
+after and before (round at the ends), and `:Titan space last` back to the
+Space you were in before this one. From Lua: `require("titan").go_space(2)`,
+`next_space()`, `prev_space()`, `last_space()`. Numbers are places in the
+list: when Space 2 is deleted, Space 3 becomes 2.
+
+With `space_keys = true`, `<C-1>`..`<C-9>` go to Space 1..9, `<C-,>` and
+`<C-.>` to the one before and after, and `` <C-`> `` back to the last one, in
+normal, insert and terminal mode. They take the place of maps of your own on
+those keys. Neovide, kitty and Ghostty send these keys to Neovim; most other
+terminals don't. If your config runs `:mapclear` after `setup()`, it takes
+them away: map them yourself to `:Titan space <n>`, `prev`, `next`, `last`.
+
+### The Spaces strip
+
+`require("titan").tabline_spaces()` gives every Space by number with a mark,
+for your tabline: `⚑` needs you, `…` working, `✓` ready or done, `!` an
+error, `○` not running, `✗` its worktree is gone. The Space in view (its
+session has the cursor, or you are in its tab page) has its name too, under
+`TitanSpaceCurrent` (linked to `TabLineSel`); the others are under
+`TitanSpace` (linked to `TabLine`). It is made again only when the Spaces,
+the sessions or the tab in view change, so it is cheap to call at every
+redraw.
+
+With no tabline of your own:
+
+```lua
+vim.o.tabline = "%!v:lua.require'titan'.tabline_spaces()"
+vim.o.showtabline = 2 -- shown with one tab page too (under neorex there is only one)
+```
+
+With a tabline function of your own, put it in front of what it gives:
+
+```lua
+function _G.tabline()
+  local parts = {}
+  -- ... your tabs, skipping Space tabs if you like: vim.t[tab].titan_space
+  return require("titan").tabline_spaces() .. table.concat(parts) .. "%#TabLineFill#%T"
+end
+```
+
+### The window title
+
+While a Space is in view, the window title is `Space: session title`, handy
+in Neovide. It is Neovim's `'titlestring'`, so it shows with
+`vim.o.title = true`. With no Space in view your own `'titlestring'` comes
+back. `space_title = false` leaves it alone.
+
+### Neovide's progress bar
+
+In Neovide, its progress bar (a thin line along the top of the window)
+fills while the session in view works, and runs out when the turn ends or
+the session waits on you. It says Claude is at it, not how far along. It
+goes through Neovim's `Progress` event, so nothing is written in the
+message line. `progress = false` turns it off.
 
 ## Shells
 
@@ -435,6 +508,10 @@ require("titan").setup({
   side = "right",        -- :Titan side's column: "right" or "left" (:Titan side left|right moves it)
   side_width = 0.4,      -- its width: columns, or a share of the screen when 1 or less
   prompt_height = 6,     -- the prompt's rows when it opens; :resize still changes it
+  space_tabs = true,     -- a Space opens in a tab page of its own, in its worktree; false: where you are
+  space_keys = false,    -- true: <C-1>..<C-9>, <C-,>, <C-.>, <C-`> go to Spaces (Neovide, kitty, Ghostty)
+  space_title = true,    -- while a Space is in view, the window title is "Space: session title"
+  progress = true,       -- in Neovide, its progress bar fills while the session in view works
   auto_diff = true,      -- an edit Claude asks to make opens before/after in a tab
   -- ask = function(prompt, choices, done) ... end: how questions are put to you
 })

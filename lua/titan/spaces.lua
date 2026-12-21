@@ -3,10 +3,10 @@
 
 local Ask = require("titan.ask")
 local Client = require("titan.client")
-local List = require("titan.list")
 local Panel = require("titan.panel")
-local Sessions = require("titan.sessions")
 local State = require("titan.state")
+local Strip = require("titan.strip")
+local Tabs = require("titan.tabs")
 
 local S = {}
 
@@ -38,30 +38,15 @@ local function space_opts(prompt, row_keys)
   }, row_keys)
 end
 
-function S.open_space(id)
-  Client:request({ op = "open_space", space = id }, function(m)
-    if m.type == "created" then
-      Sessions.open(m.session, m.cwd)
-    end
-  end)
+-- Opens Space `id`'s session in the Space's own tab page (tabs.lua).
+-- `how`: the place :tab, :vert or :split Titan made for it.
+function S.open_space(id, how)
+  Tabs.open(id, how)
 end
 
 local function space_by(id)
   for _, sp in ipairs(State.spaces) do
     if sp.id == id then
-      return sp
-    end
-  end
-end
-
--- The Space whose agent is in view.
-local function space_in_view()
-  local feed = List.current_feed()
-  if not feed then
-    return nil
-  end
-  for _, sp in ipairs(State.spaces) do
-    if sp.agent == feed.key then
       return sp
     end
   end
@@ -92,7 +77,7 @@ end
 -- started. r reads it again, o opens the Space's session, q closes it.
 function S.board(id)
   if not id or id == "" then
-    local sp = space_in_view()
+    local sp = Strip.in_view()
     if sp then
       id = sp.id
     else
@@ -101,6 +86,7 @@ function S.board(id)
   end
   local sp = space_by(id)
   local panel = board_of(id, (sp and sp.name) or id)
+  Tabs.to_tab(id)
   panel:show()
   panel:fill({ "Reading where the work stands…" })
   Client:request({ op = "board", space = id }, function(m)
@@ -121,8 +107,8 @@ end
 
 -- The Spaces picker; `then_board` shows the chosen one's board instead of
 -- its agent. x or d on a row (<C-x> while typing) deletes that Space, as
--- :Titan space delete does, then the list is back.
-function S.spaces(then_board)
+-- :Titan space delete does, then the list is back. `how`: as open_space's.
+function S.spaces(then_board, how)
   if #State.spaces == 0 then
     return vim.notify("Titan: no Spaces yet. :Titan space makes one.")
   end
@@ -133,7 +119,7 @@ function S.spaces(then_board)
     run = function(sp)
       S.delete_space(sp.id, function()
         if #State.spaces > 0 then
-          S.spaces(then_board)
+          S.spaces(then_board, how)
         end
       end)
     end,
@@ -145,7 +131,7 @@ function S.spaces(then_board)
     if then_board == "board" then
       S.board(sp.id)
     else
-      S.open_space(sp.id)
+      S.open_space(sp.id, how)
     end
   end)
 end
@@ -186,6 +172,7 @@ function S.delete_space(id, after)
           State.spaces = vim.tbl_filter(function(s)
             return s.id ~= sp.id
           end, State.spaces)
+          Strip.refresh()
           vim.notify(("Titan: Space %s deleted"):format(sp.name))
         else
           vim.notify("Titan: " .. (m.error or "couldn't delete the Space"), vim.log.levels.ERROR)
@@ -212,7 +199,7 @@ function S.delete_space(id, after)
 end
 
 -- A new Space: its worktree of the project on space/<name>, and its agent,
--- briefed, there.
+-- briefed, there, shown in a tab page of the Space's own.
 function S.new_space()
   Ask.type_in({ prompt = "Space name: " }, function(name)
     if not name or name == "" then
@@ -229,7 +216,7 @@ function S.new_space()
         folder = vim.fn.fnamemodify(vim.fn.expand(folder), ":p"):gsub("/$", "")
         Client:request({ op = "new_space", name = name, goal = goal, folder = folder }, function(m)
           if m.type == "created" then
-            Sessions.open(m.session, m.cwd)
+            Tabs.show({ id = m.space, checkout = m.cwd }, m.session, m.cwd)
           end
         end)
       end)

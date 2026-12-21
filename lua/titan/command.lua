@@ -36,14 +36,21 @@ local subs = {
   workers = from("workers", "open"),
   workflows = from("workflows", "open"),
   mcp = from("mcp", "open"),
-  spaces = function()
-    require("titan.spaces").spaces()
+  spaces = function(_, how)
+    require("titan.spaces").spaces(nil, how)
   end,
-  space = function(rest)
+  -- :Titan space: a new Space; delete; <n>, next, prev, last: go to one.
+  space = function(rest, how)
     if rest == "delete" then
       require("titan.spaces").delete_space()
-    else
+    elseif rest == "" then
       require("titan.spaces").new_space()
+    elseif rest:match("^%d+$") then
+      require("titan.tabs").go(tonumber(rest), how)
+    elseif rest == "next" or rest == "prev" or rest == "last" then
+      require("titan.tabs")[rest]()
+    else
+      vim.notify("Titan: no :Titan space " .. rest, vim.log.levels.ERROR)
     end
   end,
   side = from("side", "side"),
@@ -64,14 +71,53 @@ local subs = {
   end,
 }
 
+-- The keys space_keys = true sets, as { mode, lhs }, to take away again.
+local mapped = {}
+
+-- <C-1>..<C-9> go to Space 1..9, <C-,> and <C-.> to the one before and
+-- after, <C-`> back to the last one: in normal, insert and terminal mode,
+-- when space_keys is true. Taken away again when a later setup() turns it off.
+local function space_keys()
+  for _, m in ipairs(mapped) do
+    pcall(vim.keymap.del, m[1], m[2])
+  end
+  mapped = {}
+  if not Config.values.space_keys then
+    return
+  end
+  local function map(lhs, desc, run)
+    for _, mode in ipairs({ "n", "i", "t" }) do
+      vim.keymap.set(mode, lhs, function()
+        run(require("titan.tabs"))
+      end, { desc = desc })
+      mapped[#mapped + 1] = { mode, lhs }
+    end
+  end
+  for n = 1, 9 do
+    map(("<C-%d>"):format(n), "Titan: Space " .. n, function(tabs)
+      tabs.go(n)
+    end)
+  end
+  map("<C-,>", "Titan: the Space before", function(tabs)
+    tabs.prev()
+  end)
+  map("<C-.>", "Titan: the next Space", function(tabs)
+    tabs.next()
+  end)
+  map("<C-`>", "Titan: back to the last Space", function(tabs)
+    tabs.last()
+  end)
+end
+
 local function starting(words, lead)
   return vim.tbl_filter(function(s)
     return s:find(lead, 1, true) == 1
   end, words)
 end
 
--- Makes the :Titan command.
+-- Makes the :Titan command, and the Space keys when they are on.
 return function()
+  space_keys()
   vim.api.nvim_create_user_command("Titan", function(o)
     -- :tab Titan, :vert Titan, :split Titan: a place of its own first.
     local before = vim.api.nvim_get_current_win()
@@ -106,7 +152,9 @@ return function()
     if not f then
       return vim.notify("Titan: no :Titan " .. sub, vim.log.levels.ERROR)
     end
-    f(rest)
+    -- The place made for it, for the subcommands that open a Space there.
+    local how = vim.api.nvim_get_current_win() ~= before and { here = true, tab = o.smods.tab ~= -1 and not Config.neorex() } or nil
+    f(rest, how)
   end, {
     nargs = "*",
     complete = function(lead, line)
@@ -117,7 +165,7 @@ return function()
       elseif line:match("^%S+%s+side%s") then
         return starting({ "left", "right" }, lead)
       elseif line:match("^%S+%s+space%s") then
-        return starting({ "delete" }, lead)
+        return starting({ "delete", "last", "next", "prev" }, lead)
       end
       return starting(vim.tbl_keys(subs), lead)
     end,

@@ -1098,7 +1098,17 @@ if not flood then
   titan.new_space()
   check(wait(10000, function() return #C.spaces == 1 and C.spaces[1].agent ~= nil end), ":Titan space makes a Space with its session")
   local agent = C.spaces[1].agent
+  local space_id = C.spaces[1].id
   check(wait(3000, function() return C.feeds[agent] ~= nil end), "its session's feed opens")
+  -- In a tab page of the Space's own, in its worktree; the tab from before
+  -- keeps its folder.
+  local first_tab = vim.api.nvim_list_tabpages()[1]
+  check(#vim.api.nvim_list_tabpages() == 2 and vim.t.titan_space == space_id, "in a tab page of its own, marked with the Space: " .. tostring(vim.t.titan_space))
+  check(vim.fn.getcwd(-1, 0):find("project.worktrees/space-dark-mode", 1, true) ~= nil, "the tab is in the Space's worktree: " .. vim.fn.getcwd(-1, 0))
+  local first_cwd = vim.fn.getcwd(-1, vim.api.nvim_tabpage_get_number(first_tab))
+  check(not first_cwd:find("space-dark-mode", 1, true), "the tab from before keeps its folder: " .. first_cwd)
+  check(wait(3000, function() return titan.tabline_spaces():find("1", 1, true) and titan.tabline_spaces():find("Dark mode", 1, true) end),
+    "the strip shows it, by number and name: " .. titan.tabline_spaces())
   check(C.spaces[1].checkout:find("project.worktrees/space-dark-mode", 1, true) ~= nil, "in a worktree of its own: " .. tostring(C.spaces[1].checkout))
   local first = table.concat(vim.api.nvim_buf_get_lines(C.feeds[agent].buf, 0, -1, false), "\n")
   check(wait(5000, function()
@@ -1114,7 +1124,7 @@ if not flood then
   if bcd then
     local prompt_dir = vim.fn.getcwd(-1, -1, C.feeds[agent].prompt)
     check(prompt_dir == tab_dir, "and its prompt: " .. prompt_dir)
-    check(vim.fn.getcwd(-1, 0) ~= tab_dir, "the tab keeps its own folder: " .. vim.fn.getcwd(-1, 0))
+    check(vim.fn.getcwd(-1, vim.api.nvim_tabpage_get_number(first_tab)) ~= tab_dir, "the tab from before keeps its own folder")
   end
   local branch = vim.trim(vim.fn.system({ "git", "-C", tab_dir, "branch", "--show-current" }))
   check(branch == "space/dark-mode", "where git's branch is the Space's: " .. branch)
@@ -1147,6 +1157,13 @@ if not flood then
   check(asked and #asked == 3 and asked[2].label:find("worktree", 1, true) ~= nil, "asking whether its worktree goes too: " .. vim.inspect(asked))
   check(vim.fn.isdirectory(tab_dir) == 1, "its worktree kept")
   check(vim.iter(C.sessions):any(function(s) return s.key == agent end), "and its session")
+  -- The Space's tab goes, so the checks after count one tab page.
+  for _, t in ipairs(vim.api.nvim_list_tabpages()) do
+    if vim.t[t].titan_space == space_id and #vim.api.nvim_list_tabpages() > 1 then
+      vim.cmd(vim.api.nvim_tabpage_get_number(t) .. "tabclose!")
+    end
+  end
+  check(#vim.api.nvim_list_tabpages() == 1, "one tab page again")
 end
 
 -- :Titan restart: titand ends and is started again, the sessions and the

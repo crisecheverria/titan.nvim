@@ -216,6 +216,11 @@ pub struct Settings {
     /// `menu-bar-icon`: Benji's item in the menu bar, with Settings and Quit
     /// in its menu; on unless `off`.
     pub menu_bar_icon: bool,
+    /// `assistant-home`: where the Benji at home rests, `notch` (hanging
+    /// from the notch, the default) or `menu-bar` (an item in the menu
+    /// bar, as on a screen without a notch, leaving the top of the
+    /// windows under it free to click).
+    pub home_in_menu_bar: bool,
     /// `assistant-mode`: how a new Benji's session starts, what it may do
     /// without asking; auto unless set. One whose mode was chosen keeps it.
     pub assistant_mode: crate::PermissionMode,
@@ -308,6 +313,7 @@ impl Default for Settings {
             assistant_color: None,
             assistant_sound: true,
             menu_bar_icon: true,
+            home_in_menu_bar: false,
             assistant_mode: crate::PermissionMode::Auto,
             fix_english_key: Some(DEFAULT_FIX_ENGLISH_KEY.into()),
             fix_english_model: crate::fix_english::Model::default(),
@@ -428,6 +434,11 @@ impl Settings {
                     "on" => s.menu_bar_icon = true,
                     "off" => s.menu_bar_icon = false,
                     _ => bad(format!("menu-bar-icon is on or off, not \"{value}\"")),
+                },
+                "assistant-home" => match value.trim() {
+                    "notch" => s.home_in_menu_bar = false,
+                    "menu-bar" => s.home_in_menu_bar = true,
+                    _ => bad(format!("assistant-home is notch or menu-bar, not \"{value}\"")),
                 },
                 "assistant-mode" => match crate::PermissionMode::parse(value) {
                     Some(mode) => s.assistant_mode = mode,
@@ -655,6 +666,16 @@ mod tests {
         assert!(!Settings::parse("assistant-sound = off").assistant_sound);
         let bad = Settings::parse("assistant-color = orange");
         assert_eq!(bad.assistant_color, None);
+        assert_eq!(bad.problems.len(), 1);
+    }
+
+    #[test]
+    fn reads_where_benji_lives() {
+        assert!(!Settings::parse("").home_in_menu_bar);
+        assert!(Settings::parse("assistant-home = menu-bar").home_in_menu_bar);
+        assert!(!Settings::parse("assistant-home = menu-bar\nassistant-home = notch").home_in_menu_bar);
+        let bad = Settings::parse("assistant-home = dock");
+        assert!(!bad.home_in_menu_bar);
         assert_eq!(bad.problems.len(), 1);
     }
 

@@ -96,8 +96,13 @@ function S.new(dir)
   end)
 end
 
+-- Opens a Space by its id in its own tab page: set by tabs.lua, which
+-- uses this module and so can't be used by it.
+S.open_space = nil
+
 -- `done()` runs once a session is opened from the list, or it is closed;
--- `how` goes to S.open.
+-- `how` goes to S.open. A Space's session (with no `how`) opens as the
+-- Space does, in its tab page.
 function S.pick(done, how)
   done = done or function() end
   local list = List.ranked()
@@ -105,25 +110,35 @@ function S.pick(done, how)
     vim.notify("Titan: no sessions yet. :Titan new starts one.")
     return done()
   end
-  local opts = Ask.list_opts({ prompt = "Titan sessions", format_item = List.label })
+  local widths = List.widths(list)
+  local opts = Ask.list_opts({
+    prompt = "Titan sessions",
+    format_item = function(s)
+      return List.label(s, widths)
+    end,
+  })
   if Config.neorex() then
     -- Rex's palette: the title on top, the folder under it, the state at
     -- the far end. Other pickers ignore it.
     opts.rex = {
       title = function(s)
+        local _, n = List.space_of(s)
         local mark = s.needs_you and "⚑ " or s.unseen and "● " or ""
-        return mark .. string.rep("  ", s.depth or 0) .. ((s.depth or 0) > 0 and "↳ " or "") .. (s.title or s.key)
+        return mark .. (n and (n .. " ") or "") .. List.name(s)
       end,
       subtitle = function(s)
-        return s.cwd and vim.fn.fnamemodify(s.cwd, ":~") or nil
+        return List.where(s)
       end,
       detail = function(s)
-        return s.needs_you and "needs you" or s.state
+        return (s.needs_you and "needs you" or s.state or "") .. (List.old_space(s) and " · Space deleted" or "")
       end,
     }
   end
   Ask.choose(list, opts, function(s)
-    if s then
+    local sp = s and List.space_of(s)
+    if sp and not how and S.open_space then
+      S.open_space(sp.id)
+    elseif s then
       S.open(s.key, nil, how)
     end
     done()

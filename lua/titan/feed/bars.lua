@@ -1,9 +1,11 @@
 -- The two bars of a session: over its feed, who it is and how it goes; over
 -- its prompt, what you can do now. A spinner turns in both while Claude
--- works, and both take the warning colour while it waits on you.
+-- works (and Neovide's progress bar fills, progress.lua), and both take the
+-- warning colour while it waits on you.
 
 local Items = require("titan.feed.items")
 local F = require("titan.feed.base")
+local Progress = require("titan.progress")
 
 local uv = vim.uv
 
@@ -32,11 +34,13 @@ function F:tick()
           self:winbar()
         end
       end))
+      Progress.refresh()
     end
   elseif self.timer then
     self.timer:stop()
     self.timer:close()
     self.timer, self.turn_start = nil, nil
+    Progress.refresh()
   end
 end
 
