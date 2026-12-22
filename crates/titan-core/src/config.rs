@@ -162,6 +162,27 @@ pub enum SpacesServer {
     Url(String),
 }
 
+/// How a new Space's agent works (`space-agent` in Titan's config).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentMode {
+    /// It does the work itself, as Claude Code does, with its own
+    /// subagents, and Titan's workers when it needs one.
+    #[default]
+    Plain,
+    /// It coordinates workers from its sandbox.
+    Workers,
+}
+
+impl AgentMode {
+    pub fn parse(value: &str) -> Option<AgentMode> {
+        match value.trim().to_lowercase().as_str() {
+            "plain" => Some(AgentMode::Plain),
+            "workers" => Some(AgentMode::Workers),
+            _ => None,
+        }
+    }
+}
+
 /// The control plane's and the agents' settings (Swift's `TitanConfig`
 /// fields of the same names, with their defaults).
 #[derive(Clone, Debug, PartialEq)]
@@ -180,6 +201,10 @@ pub struct Settings {
     /// `space-agent-model`: the model a Space's agent starts on (`opus`
     /// unless set); `default`: its account's own.
     pub space_agent_model: Option<String>,
+    /// `space-agent`: how a new Space's agent works: plain (it does the
+    /// work itself, with its own subagents) or workers (it coordinates
+    /// workers).
+    pub space_agent: AgentMode,
     pub spaces_server: SpacesServer,
     /// `spaces-accounts`: which Claude accounts may share to Spaces.
     pub spaces_accounts: Vec<String>,
@@ -231,6 +256,10 @@ pub struct Settings {
     /// question for the free model with Reminders and Calendar
     /// (`quick_ask.rs`); none: `off`.
     pub quick_ask_key: Option<String>,
+    /// `notes-folders`: where the free model finds the person's notes,
+    /// comma-separated (`~/Notas, ~/zk-notes`); `off` for none. Unset:
+    /// ~/Notas and the zk notebook (`notes.rs`).
+    pub notes_folders: Option<Vec<String>>,
     /// `point-key`: the keys that ask about what's under the pointer (a
     /// message, an event), `None` for off.
     pub point_key: Option<String>,
@@ -289,6 +318,16 @@ pub const DEFAULT_TRANSLATE_KEY: &str = "alt+cmd+t";
 /// Summarize's keys unless `summarize-key` says otherwise: ⌥⌘S.
 pub const DEFAULT_SUMMARIZE_KEY: &str = "alt+cmd+s";
 
+/// A `*-key` setting's keys: None for `off`; Err with what's wrong when
+/// it's empty.
+fn keys(key: &str, value: &str, like: &str) -> Result<Option<String>, String> {
+    match value.trim() {
+        "off" | "none" => Ok(None),
+        "" => Err(format!("{key} is keys like {like}, or off")),
+        keys => Ok(Some(keys.to_string())),
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -299,6 +338,7 @@ impl Default for Settings {
             orchestration: true,
             worker_ledger: true,
             space_agent_model: Some("opus".into()),
+            space_agent: AgentMode::Plain,
             spaces_server: SpacesServer::None,
             spaces_accounts: Vec::new(),
             worktree_includes: Vec::new(),
@@ -320,6 +360,7 @@ impl Default for Settings {
             fix_english_tone: crate::fix_english::Tone::default(),
             local_model: crate::local_model::Choice::default(),
             quick_ask_key: Some(DEFAULT_QUICK_ASK_KEY.into()),
+            notes_folders: None,
             point_key: Some(DEFAULT_POINT_KEY.into()),
             shelf_key: Some(DEFAULT_SHELF_KEY.into()),
             pick_key: Some(DEFAULT_PICK_KEY.into()),
@@ -444,41 +485,15 @@ impl Settings {
                     Some(mode) => s.assistant_mode = mode,
                     None => bad(format!("assistant-mode is ask, edits, auto or yolo, not \"{value}\"")),
                 },
-                "fix-english-key" => match value.trim() {
-                    "off" | "none" => s.fix_english_key = None,
-                    "" => bad("fix-english-key is keys like alt+cmd+e, or off".into()),
-                    keys => s.fix_english_key = Some(keys.to_string()),
-                },
-                "point-key" => match value.trim() {
-                    "off" | "none" => s.point_key = None,
-                    "" => bad("point-key is keys like alt+cmd+p, or off".into()),
-                    keys => s.point_key = Some(keys.to_string()),
-                },
-                "shelf-key" => match value.trim() {
-                    "off" | "none" => s.shelf_key = None,
-                    "" => bad("shelf-key is keys like ctrl+alt+cmd+h, or off".into()),
-                    keys => s.shelf_key = Some(keys.to_string()),
-                },
-                "pick-key" => match value.trim() {
-                    "off" | "none" => s.pick_key = None,
-                    "" => bad("pick-key is keys like alt+cmd+b, or off".into()),
-                    keys => s.pick_key = Some(keys.to_string()),
-                },
-                "quick-ask-key" => match value.trim() {
-                    "off" | "none" => s.quick_ask_key = None,
-                    "" => bad("quick-ask-key is keys like alt+cmd+a, or off".into()),
-                    keys => s.quick_ask_key = Some(keys.to_string()),
-                },
-                "translate-key" => match value.trim() {
-                    "off" | "none" => s.translate_key = None,
-                    "" => bad("translate-key is keys like alt+cmd+t, or off".into()),
-                    keys => s.translate_key = Some(keys.to_string()),
-                },
-                "summarize-key" => match value.trim() {
-                    "off" | "none" => s.summarize_key = None,
-                    "" => bad("summarize-key is keys like alt+cmd+s, or off".into()),
-                    keys => s.summarize_key = Some(keys.to_string()),
-                },
+                "fix-english-key" => keys("fix-english-key", value, "alt+cmd+e").map(|k| s.fix_english_key = k).unwrap_or_else(&mut bad),
+                "point-key" => keys("point-key", value, "alt+cmd+p").map(|k| s.point_key = k).unwrap_or_else(&mut bad),
+                "shelf-key" => keys("shelf-key", value, "ctrl+alt+cmd+h").map(|k| s.shelf_key = k).unwrap_or_else(&mut bad),
+                "pick-key" => keys("pick-key", value, "alt+cmd+b").map(|k| s.pick_key = k).unwrap_or_else(&mut bad),
+                "quick-ask-key" => keys("quick-ask-key", value, "alt+cmd+a").map(|k| s.quick_ask_key = k).unwrap_or_else(&mut bad),
+                // Comma-separated; `off` is none.
+                "notes-folders" => s.notes_folders = Some(value.split(',').map(str::trim).filter(|f| !f.is_empty() && !matches!(*f, "off" | "none")).map(String::from).collect()),
+                "translate-key" => keys("translate-key", value, "alt+cmd+t").map(|k| s.translate_key = k).unwrap_or_else(&mut bad),
+                "summarize-key" => keys("summarize-key", value, "alt+cmd+s").map(|k| s.summarize_key = k).unwrap_or_else(&mut bad),
                 "apps-off" => s.apps_off = value.split(',').map(str::trim).filter(|a| !a.is_empty()).map(String::from).collect(),
                 "translate-languages" => {
                     let codes: Vec<String> = value.split([',', ' ']).map(str::trim).filter(|c| !c.is_empty()).map(str::to_lowercase).collect();
@@ -535,6 +550,10 @@ impl Settings {
                         }
                     };
                 }
+                "space-agent" => match AgentMode::parse(value) {
+                    Some(mode) => s.space_agent = mode,
+                    None => bad(format!("space-agent is plain or workers, not \"{value}\"")),
+                },
                 "recipe" => {
                     // `recipe = Name: command`; the name is what titan do takes.
                     let name = value.split_once(':').map(|(n, _)| n).unwrap_or(value).trim();
@@ -597,6 +616,9 @@ mod tests {
     #[test]
     fn a_space_agent_starts_on_opus_unless_told() {
         assert_eq!(Settings::default().space_agent_model.as_deref(), Some("opus"));
+        assert_eq!(Settings::default().space_agent, AgentMode::Plain);
+        assert_eq!(Settings::parse("space-agent = Workers\n").space_agent, AgentMode::Workers);
+        assert_eq!(Settings::parse("space-agent = solo\n").space_agent, AgentMode::Plain);
         assert_eq!(Settings::parse("space-agent-model = Sonnet\n").space_agent_model.as_deref(), Some("sonnet"));
         assert_eq!(Settings::parse("space-agent-model = claude-opus-5-5\n").space_agent_model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(Settings::parse("space-agent-model = default\n").space_agent_model, None);
@@ -709,6 +731,13 @@ mod tests {
         assert_eq!(Settings::parse("").pick_key.as_deref(), Some(DEFAULT_PICK_KEY));
         assert_eq!(Settings::parse("pick-key = off").pick_key, None);
         assert_eq!(Settings::parse("quick-ask-key = cmd+shift+space").quick_ask_key.as_deref(), Some("cmd+shift+space"));
+    }
+
+    #[test]
+    fn notes_folders_are_read() {
+        assert_eq!(Settings::parse("").notes_folders, None);
+        assert_eq!(Settings::parse("notes-folders = ~/Notas, ~/zk-notes").notes_folders, Some(vec!["~/Notas".to_string(), "~/zk-notes".to_string()]));
+        assert_eq!(Settings::parse("notes-folders = off").notes_folders, Some(Vec::new()));
     }
 
     #[test]

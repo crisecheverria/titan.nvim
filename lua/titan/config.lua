@@ -84,10 +84,22 @@ local defaults = {
   -- While a Space is in view, the window title ('titlestring') is
   -- "Space: session title"; it shows when 'title' is on. false: left alone.
   space_title = true,
+  -- A note for each Space (:Titan note): a Markdown file at
+  -- folder/<group>/<project folder>/<space name>.md, outside the worktree.
+  -- Saving it sends what changed under "## Steer" to the Space's session,
+  -- which keeps "## Plan" and "## Log" there. `groups`: { folder, name }
+  -- pairs, the first holding the project names its group, else "other".
+  -- Example: { folder = "~/Notes/Spaces", groups = { { "~/work", "work" } } }.
+  -- false: no notes.
+  space_notes = false,
   -- In Neovide, its progress bar (a thin line along the top of the window)
   -- fills while the session in view works, and runs out when the turn ends
   -- or the session waits on you. false: no bar.
   progress = true,
+  -- In Rex, the session in the prompt shows on its pane and tab: a spinner
+  -- while Claude works, a mark while it waits on you or has finished
+  -- (rex_status.lua). false: nothing sent.
+  rex_status = true,
   -- An edit Claude asks to make opens before and after in a tab of its own,
   -- where a, A and d answer it.
   auto_diff = true,

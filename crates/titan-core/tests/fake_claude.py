@@ -135,58 +135,10 @@ later = []  # slash commands waiting for the turn to end
 buffer = b""
 
 
-def build_with_proof(text):
-    """$FAKE_PROOF: a builder whose task names a proof folder commits a file
-    and leaves a manifest there, as a real builder would. A task with LIE in
-    it claims a command passed that fails; with WEAK, its test passes
-    without the change too."""
-    marker = "Leave proof that it works in "
-    # A report quotes the worker's task: it's for the agent, not a build.
-    if not os.environ.get("FAKE_PROOF") or marker not in text or text.startswith("[Titan report]"):
-        return
-    folder = text.split(marker, 1)[1].split("/ (", 1)[0]
-    name = "built-%d.txt" % time.time_ns()
-    open(name, "w").write("built\n")
-    # Its test: the file is there (or, WEAK, anything at all).
-    test = name.replace(".txt", "-test.sh")
-    open(test, "w").write("true\n" if "WEAK" in text else "test -f %s\n" % name)
-    git = ["git", "-c", "user.name=fake", "-c", "user.email=fake@fake"]
-    subprocess.run(git + ["add", name, test], check=True)
-    subprocess.run(git + ["commit", "-q", "-m", "build " + name], check=True)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    # In a Space's sandbox /Users can't be read: the proof says so, and
-    # Titan, running it again anywhere else, would see it fail.
-    sandboxed = subprocess.run(["ls", "/Users"], capture_output=True).returncode != 0
-    command = "sh " + test + (" && ! ls /Users >/dev/null 2>&1" if sandboxed else "")
-    if "LIE" in text:
-        command = "exit 3"
-    os.makedirs(folder, exist_ok=True)
-    for log in ("check.log", "suite.log"):
-        open(os.path.join(folder, log), "w").write("ok\n")
-    # A picture of what it built, with what to look at in it.
-    open(os.path.join(folder, "page.png"), "wb").write(b"\x89PNG fake picture of " + name.encode())
-    json.dump({"commit": head,
-               "criteria": [{"criterion": "The file is built", "status": "met",
-                             "evidence": [{"command": command, "exit": 0, "log": "check.log", "tests": [test]},
-                                          {"picture": "page.png", "shows": "the page with its new line"}]}],
-               "suite": {"command": "true", "exit": 0, "log": "suite.log"},
-               "preview": {"command": "python3 -m http.server {port} --bind 127.0.0.1", "open": "/"},
-               # Something left unproven stops a build being ready: only those
-               # that aren't ready anyway leave one.
-               "not_checked": ["a real Claude turn"] if ("LIE" in text or "WEAK" in text)
-                              else ["looked at it in a real browser"] if "UNSURE" in text else []},
-              open(os.path.join(folder, "manifest.json"), "w"))
-
-
-
-
 def end_turn(subtype="success"):
     global running
     texts = running[1]
     running = None
-    if subtype == "success":
-        for t in texts:
-            build_with_proof(t)
     # $FAKE_RATE_LIMIT: a rate_limit_info sent after each request, as
     # Claude Code does.
     if os.environ.get("FAKE_RATE_LIMIT"):

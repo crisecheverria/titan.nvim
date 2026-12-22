@@ -29,7 +29,7 @@ end
 local want = [[
   _reader_whole _state board build close connect continue_shared counts
   delete_space end_session export follow_open go_space inbox inbox_refresh
-  last_space mcp mcp_draw mcp_refresh neorex new new_space next next_space open
+  last_space mcp mcp_draw mcp_refresh neorex new new_space next next_space note open
   open_space pick prev_space read rename restart revive set setup side spaces
   stats statusline tabline_spaces tools workers workers_draw workflows
   workflows_refresh
@@ -43,8 +43,8 @@ for name, value in pairs(titan.config) do
 end
 want = [[
   ask=f() auto_diff=true cmd={} drops=true follow_folder=true frame_ms=16
-  markdown=true neorex=true notify=true pictures=12 progress=true prompt_height=6 reader=mdd side=right
-  side_width=0.4 space_keys=false space_tabs=true space_title=true tools=true
+  markdown=true neorex=true notify=true pictures=12 progress=true prompt_height=6 reader=mdd rex_status=true side=right
+  side_width=0.4 space_keys=false space_notes=false space_tabs=true space_title=true tools=true
   view=mddog
 ]]
 same(options, want, "setup()'s options and their defaults")
@@ -56,7 +56,7 @@ C.request = function() end
 local subs = vim.fn.getcompletion("Titan ", "cmdline")
 want = [[
   board browse build close continue copy effort end export inbox mcp mode model
-  new next read rename restart share side space spaces stats tools workers
+  new next note read rename restart share side space spaces stats tools workers
   workflows
 ]]
 same(subs, want, ":Titan's subcommands")

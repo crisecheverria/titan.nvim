@@ -3,6 +3,7 @@
 
 local Ask = require("titan.ask")
 local Client = require("titan.client")
+local Notes = require("titan.notes")
 local Panel = require("titan.panel")
 local State = require("titan.state")
 local Strip = require("titan.strip")
@@ -216,6 +217,7 @@ function S.new_space()
         folder = vim.fn.fnamemodify(vim.fn.expand(folder), ":p"):gsub("/$", "")
         Client:request({ op = "new_space", name = name, goal = goal, folder = folder }, function(m)
           if m.type == "created" then
+            Notes.made({ id = m.space, name = name, goal = goal, project = folder })
             Tabs.show({ id = m.space, checkout = m.cwd }, m.session, m.cwd)
           end
         end)

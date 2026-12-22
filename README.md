@@ -339,6 +339,13 @@ git repository). titand makes a worktree of the project on the branch
 there, briefed with the goal. The session commits to that branch as it
 works, and doesn't push, merge or open a pull request unless you ask.
 
+A Space's session on the left, its notes on the right and the prompt
+under them, in Rex (above) and in Neovide (below):
+
+![A Space in Rex: its session, its notes and the prompt](images/spaces-rex.png)
+
+![A Space in Neovide: its session, its notes and the prompt](images/spaces-neovide.png)
+
 `:Titan spaces` lists them: ⚑ needs you, … working, ✗ its worktree is
 gone. Opening one goes to its session; one that ended starts again and
 carries its last conversation on.
@@ -433,6 +440,15 @@ the session waits on you. It says Claude is at it, not how far along. It
 goes through Neovim's `Progress` event, so nothing is written in the
 message line. `progress = false` turns it off.
 
+### Rex's tabs
+
+In Rex, the session in the prompt shows on the prompt's pane and its tab,
+as Rex shows any program that reports its state: a spinner while Claude
+works, a mark while it waits on you (a question, a permission), and one
+when a turn has ended that you haven't looked at. Under neorex it is the
+prompt's own pane; with Neovim alone in Rex, Neovim's. `rex_status =
+false` turns it off.
+
 ## Shells
 
 A session can open a pane to run something you should watch: a dev
@@ -512,6 +528,7 @@ require("titan").setup({
   space_keys = false,    -- true: <C-1>..<C-9>, <C-,>, <C-.>, <C-`> go to Spaces (Neovide, kitty, Ghostty)
   space_title = true,    -- while a Space is in view, the window title is "Space: session title"
   progress = true,       -- in Neovide, its progress bar fills while the session in view works
+  rex_status = true,     -- in Rex, the prompt's pane and tab show the session working, waiting on you, done
   auto_diff = true,      -- an edit Claude asks to make opens before/after in a tab
   -- ask = function(prompt, choices, done) ... end: how questions are put to you
 })

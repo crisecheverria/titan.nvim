@@ -3,14 +3,11 @@
 //! titan-core (docs/benji-open-source.md).
 
 pub mod big_model;
-pub mod brain;
 pub mod compact_ahead;
-pub mod decide;
 pub mod document_tool;
 pub mod executable;
 pub mod feed;
 pub mod fix_english;
-pub mod free_tools;
 pub mod hooks;
 pub mod home;
 pub mod keep_awake;
@@ -18,16 +15,13 @@ pub mod local_model;
 pub mod paths;
 pub mod process;
 pub mod profile;
-pub mod quick_ask;
 pub mod rate_limits;
 pub mod redaction;
 pub mod reminder_tool;
 pub mod session;
 pub mod slash;
-pub mod summary;
 pub mod taint;
 pub mod terminal_tool;
-pub mod where_is;
 
 /// `text` trimmed, and cut to `limit` characters with " …" when longer.
 pub fn clip(text: &str, limit: usize) -> String {

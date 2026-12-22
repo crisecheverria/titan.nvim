@@ -555,6 +555,33 @@ pub fn chat_tools(
     run: &mut dyn FnMut(&str, &serde_json::Value) -> String,
     limit: Duration,
 ) -> Result<String, Failure> {
+    chat_tools_steered(engine, system, user, pictures, tools, Steered { run, steer: &mut Vec::new }, limit)
+}
+
+/// What answers a tool loop's calls, and what the person typed while it
+/// works.
+pub struct Steered<'a> {
+    /// Answers each call by name and arguments, with the text the model
+    /// reads back.
+    pub run: &'a mut dyn FnMut(&str, &serde_json::Value) -> String,
+    /// What the person typed since it was last asked: each goes to the
+    /// model as their message, after a round's tool results and before it
+    /// is asked again. Not asked once the model has answered.
+    pub steer: &'a mut dyn FnMut() -> Vec<String>,
+}
+
+/// `chat_tools`, with the person able to steer it while it works: what
+/// `work.steer` hands over is in the next call to the model.
+pub fn chat_tools_steered(
+    engine: &Engine,
+    system: &str,
+    user: &str,
+    pictures: &[Picture],
+    tools: &[serde_json::Value],
+    work: Steered,
+    limit: Duration,
+) -> Result<String, Failure> {
+    let Steered { run, steer } = work;
     const ROUNDS: usize = 60;
     let started = Instant::now();
     let (port, path, model) = endpoint(engine)?;
@@ -593,6 +620,7 @@ pub fn chat_tools(
             let said = run(name, &arguments);
             messages.push(serde_json::json!({"role": "tool", "tool_call_id": call["id"], "content": said}));
         }
+        messages.extend(steer().iter().map(|text| user_message(text, &[])));
     }
     Err(Failure::Broken("it went round in circles".into()))
 }
@@ -1032,5 +1060,99 @@ mod plain_tests {
         assert_eq!(plain_family("Qwen3.5-35B-A3B"), "Qwen 3.5 35B");
         assert_eq!(plain_family("Qwen4-35B-A3B"), "Qwen 4");
         assert_eq!(plain_family("Inkling-2-Mini"), "Inkling 2 Mini");
+    }
+}
+
+/// The tool loop against a scripted server: what the person types while
+/// it works is in the model's next call.
+#[cfg(test)]
+mod steered {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A server on this Mac that answers each chat with the next of
+    /// `replies`, and keeps what each was sent. A connection that sends
+    /// nothing (`endpoint` checking it runs) is let go.
+    fn scripted(replies: Vec<serde_json::Value>) -> (u16, Arc<Mutex<Vec<serde_json::Value>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let kept = asked.clone();
+        std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let Some(body) = read_request(&mut stream) else { continue };
+                kept.lock().unwrap().push(body);
+                let Some(reply) = replies.next() else { return };
+                let reply = reply.to_string();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+            }
+        });
+        (port, asked)
+    }
+
+    fn read_request(stream: &mut TcpStream) -> Option<serde_json::Value> {
+        let mut data = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut buf).ok()?;
+            if n == 0 {
+                return None;
+            }
+            data.extend_from_slice(&buf[..n]);
+            let Some(split) = data.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+            let head = String::from_utf8_lossy(&data[..split]).to_ascii_lowercase();
+            let length: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+            if data.len() >= split + 4 + length {
+                return serde_json::from_slice(&data[split + 4..split + 4 + length]).ok();
+            }
+        }
+    }
+
+    fn calls_a_tool() -> serde_json::Value {
+        serde_json::json!({"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "paint", "arguments": "{}"}}
+        ]}}]})
+    }
+
+    fn says(text: &str) -> serde_json::Value {
+        serde_json::json!({"choices": [{"message": {"role": "assistant", "content": text}}]})
+    }
+
+    fn ask(port: u16, steer: &mut dyn FnMut() -> Vec<String>) -> Result<String, Failure> {
+        let engine = Engine::Server { port, prefix: "/v1".into(), model: "m".into() };
+        let mut run = |_: &str, _: &serde_json::Value| "painted red".to_string();
+        chat_tools_steered(&engine, "s", "paint the box", &[], &[], Steered { run: &mut run, steer }, Duration::from_secs(10))
+    }
+
+    #[test]
+    fn a_steer_is_in_the_next_model_call() {
+        let (port, asked) = scripted(vec![calls_a_tool(), says("Done, in blue.")]);
+        let mut typed = vec!["make it blue".to_string()];
+        let answer = ask(port, &mut || std::mem::take(&mut typed)).unwrap();
+        assert_eq!(answer, "Done, in blue.");
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        let first = asked[0]["messages"].as_array().unwrap();
+        assert!(!first.iter().any(|m| m["content"] == "make it blue"), "not before it was typed");
+        let second = asked[1]["messages"].as_array().unwrap();
+        let n = second.len();
+        assert_eq!(second[n - 2]["role"], "tool");
+        assert_eq!(second[n - 2]["content"], "painted red");
+        assert_eq!(second[n - 1], serde_json::json!({"role": "user", "content": "make it blue"}));
+    }
+
+    #[test]
+    fn a_steer_after_the_last_call_isnt_taken() {
+        let (port, _) = scripted(vec![says("Painted.")]);
+        let mut asked = 0;
+        let answer = ask(port, &mut || {
+            asked += 1;
+            vec!["make it blue".to_string()]
+        })
+        .unwrap();
+        assert_eq!(answer, "Painted.");
+        assert_eq!(asked, 0, "the answer is in: what's typed now is the next question");
     }
 }

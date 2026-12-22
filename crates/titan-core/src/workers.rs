@@ -586,18 +586,6 @@ pub fn report(reason: &ReportReason, name: &str, key: &str, place: Option<&str>,
     lines.join("\n")
 }
 
-/// Sent the moment a builder finishes, before Titan checks its proof
-/// (re-running its tests can take minutes), so the wait isn't silence and
-/// nothing changes the checkout under the check.
-pub fn checking_proof(name: &str, key: &str, place: Option<&str>) -> String {
-    let at = place.map(|p| format!(" ({p})")).unwrap_or_default();
-    format!(
-        "{REPORT_MARKER} \"{name}\"{at} finished; Titan is checking its proof now, running its checks again, which can take a few minutes. \
-         Its full report follows when that's done. Until then, start nothing that changes its checkout (no commit, push, rebase or checkout there): \
-         a change while Titan checks fails the check.\nSession id: {key}"
-    )
-}
-
 /// A report's headline, without the marker; none for any other message.
 pub fn report_headline(text: &str) -> Option<String> {
     let rest = text.strip_prefix(REPORT_MARKER)?;
@@ -1017,8 +1005,6 @@ mod tests {
         let text = report(&ReportReason::Finished, "Fix", "p9", Some("tab 2"), Some("All done."), REPLY_LIMIT);
         assert_eq!(text, "[Titan report] \"Fix\" (tab 2) finished the work you gave it.\nSession id: p9\nIts latest reply:\nAll done.");
         assert_eq!(report_headline(&text).as_deref(), Some("\"Fix\" (tab 2) finished the work you gave it."));
-        let checking = checking_proof("Fix", "p9", Some("tab 2"));
-        assert!(checking.starts_with(REPORT_MARKER) && checking.contains("checking its proof") && checking.ends_with("Session id: p9"), "{checking}");
     }
 
     #[test]

@@ -68,6 +68,7 @@ No sessions, no windows of Titan's.
 | `conversation` | A session's whole conversation as Markdown |
 | `strip` | The Spaces strip for the tabline, the window title, and which Space is in view |
 | `progress` | Neovide's progress bar while the session in view works |
+| `rex_status` | Rex's marks for the session in a prompt: working, waiting on you, done |
 
 ## 3. The conversation outside Neovim
 
@@ -120,6 +121,7 @@ No sessions, no windows of Titan's.
 | `mcp` | `:Titan mcp` |
 | `spaces` | Spaces and their board |
 | `tabs` | A tab page for each Space; going from one to another |
+| `notes` | `:Titan note`: a Space's note, steering its session on save |
 | `notices` | What comes unasked: a session finished, needs you, or asks to run a command |
 | `revive` | Titan's windows after `:restart` or a session file |
 

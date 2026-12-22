@@ -18,6 +18,9 @@
 //! command line, a WebFetch whose address carries data, a tool from an MCP
 //! server whose name says nothing of sending. It is a net, as pine's own
 //! patterns are, not a wall.
+//!
+//! The free model on this Mac has a rule of its own, for chats that read
+//! the person's mail or notes, built on these patterns: `leaving.rs`.
 
 use serde_json::{Value, json};
 
@@ -38,7 +41,7 @@ pub fn reads_outside(tool: &str) -> bool {
 /// The words of a shell command, its separate commands split apart
 /// (`;`, `&&`, `||`, `|`, new lines), each without leading `VAR=x`,
 /// `sudo`, `env`, `exec`, `command`.
-fn commands(line: &str) -> Vec<Vec<String>> {
+pub(crate) fn commands(line: &str) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     for part in line.split(['\n', ';', '|', '&']) {
         let words: Vec<String> = part
@@ -59,7 +62,7 @@ fn program(word: &str) -> &str {
 }
 
 /// Why a shell command sends something out, if it does.
-fn command_sends(words: &[String]) -> Option<String> {
+pub(crate) fn command_sends(words: &[String]) -> Option<String> {
     let has = |flags: &[&str]| words.iter().any(|w| flags.iter().any(|f| w == f || (f.starts_with("--") && w.starts_with(&format!("{f}=")))));
     let method_writes = || {
         words.windows(2).any(|w| matches!(w[0].as_str(), "-X" | "--request" | "--method") && matches!(w[1].to_uppercase().as_str(), "POST" | "PUT" | "PATCH" | "DELETE"))

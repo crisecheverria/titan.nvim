@@ -1,11 +1,12 @@
 -- The two bars of a session: over its feed, who it is and how it goes; over
 -- its prompt, what you can do now. A spinner turns in both while Claude
--- works (and Neovide's progress bar fills, progress.lua), and both take the
--- warning colour while it waits on you.
+-- works (and Neovide's progress bar fills, progress.lua; Rex's tab shows
+-- it, rex_status.lua), and both take the warning colour while it waits on you.
 
 local Items = require("titan.feed.items")
 local F = require("titan.feed.base")
 local Progress = require("titan.progress")
+local RexStatus = require("titan.rex_status")
 
 local uv = vim.uv
 
@@ -138,6 +139,7 @@ function F:winbar()
   for _, win in ipairs(vim.fn.win_findbuf(self.prompt)) do
     set_bar(win, bar, needs_you)
   end
+  RexStatus.refresh(self)
 end
 
 return F

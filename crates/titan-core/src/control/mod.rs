@@ -9,7 +9,6 @@
 //! pane would fight.
 
 pub mod access;
-pub mod benji_mcp;
 pub mod mcp;
 pub mod peer;
 pub mod socket;

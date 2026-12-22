@@ -397,7 +397,6 @@ impl Host {
             let _ = reply.send(json!({ "type": "board", "space": id, "name": name, "checkout": tree.path, "branch": branch, "sections": sections }));
         });
     }
-
 }
 
 #[cfg(test)]

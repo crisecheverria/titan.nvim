@@ -55,6 +55,7 @@ local subs = {
   end,
   side = from("side", "side"),
   board = from("spaces", "board"),
+  note = from("notes", "open"),
   browse = function(url)
     url = url ~= "" and url or vim.fn.expand("<cfile>")
     if not url:match("^%a[%w+.-]*://") then

@@ -79,15 +79,24 @@ local function focus_prompt(feed, block)
   end, V.settle)
 end
 
--- Closes the mddog panes of sessions whose prompt isn't shown any more.
+-- Closes the mddog panes of sessions whose prompt isn't shown any more,
+-- but for one, which is returned: the pane of the session `keep` took the
+-- prompt from. Its pane gives its place to the new one (V.attach), so the
+-- windows beside it (a Space's note) keep theirs.
 local function close_others(keep)
+  local kept
   for key, block in pairs(V.panes) do
     local feed = State.feeds[key]
     if key ~= keep and not (feed and #vim.fn.win_findbuf(feed.prompt) > 0) then
-      V.run({ V.rex(), "block", "close", block })
       V.panes[key] = nil
+      if not kept and V.alive(block) then
+        kept = block
+      else
+        V.run({ V.rex(), "block", "close", block })
+      end
     end
   end
+  return kept
 end
 
 -- After `feed` is shown: its mddog pane in its feed's place, or the one
@@ -97,8 +106,15 @@ function V.attach(feed)
     return
   end
   local key = feed.key
-  close_others(key)
+  local old = close_others(key)
+  local function close_old()
+    if old then
+      V.run({ V.rex(), "block", "close", old })
+      old = nil
+    end
+  end
   if V.panes[key] and V.alive(V.panes[key]) then
+    close_old()
     return vim.schedule(function()
       if #vim.fn.win_findbuf(feed.buf) > 0 then
         focus_prompt(feed, hide_feed(feed, V.block_of(feed.buf)))
@@ -113,7 +129,7 @@ function V.attach(feed)
   local function place()
     tries = tries + 1
     if #vim.fn.win_findbuf(feed.buf) == 0 then
-      return
+      return close_old()
     end
     local anchor = V.block_of(feed.buf)
     -- The prompt in neorex's first pane: the mddog pane is split from it,
@@ -125,8 +141,16 @@ function V.attach(feed)
     if not anchor then
       if tries < 20 then
         vim.defer_fn(place, 100)
+      else
+        close_old()
       end
       return
+    end
+    -- Another session's pane was where this one goes: split from it, and
+    -- it closes after, so this one has its place whole and nothing beside
+    -- it grows into it.
+    if old then
+      from = old
     end
     local label = "Titan · " .. ((feed.status or {}).title or V.label_of(feed.buf))
     local editor = Mddog.editor()
@@ -134,6 +158,7 @@ function V.attach(feed)
       "--", "/usr/bin/env", "EDITOR=" .. editor, "MDD_HANDOFF=" .. (V.handoff_cmd(key) or ""), Reader.exe(), V.file(key) })
     local ok, said = pcall(vim.json.decode, out or "")
     local block = ok and type(said) == "table" and type(said.block_ids) == "table" and said.block_ids[1] or nil
+    close_old()
     if not block then
       return vim.notify("Titan: couldn't open the session in mddog", vim.log.levels.WARN)
     end

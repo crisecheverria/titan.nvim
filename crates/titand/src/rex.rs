@@ -214,7 +214,27 @@ impl Rex {
             Kind::Rex => self.run(&["block", "close", block]).map(|_| ()),
             Kind::Tmux => {
                 self.nudges.lock().unwrap().remove(block);
-                self.run(&["kill-pane", "-t", block]).map(|_| ())
+                // kill-pane hangs up only the pane's foreground group. zsh
+                // and dash (sh on Debian) exec the last command of `-c` in
+                // the shell's place, so no shell is left to pass the hang-up
+                // on to background jobs, which have groups of their own
+                // (`-i`): `a & b` would leave `a` running. tmux makes the
+                // pane's process a session leader, so the pane's processes
+                // are that session: hang them all up, as a terminal closing
+                // does, and nothing outside it. They're found first, while
+                // the pane's process is there (a dead pane's pid may be
+                // another process's by now: not used), and hung up after
+                // kill-pane, so the pane is still there for it to close.
+                // Then listed again until the pane's process is gone and no
+                // new one turns up: jobs started meanwhile are hung up too.
+                let said = self.run(&["display-message", "-p", "-t", block, "#{pane_dead} #{pane_pid}"]);
+                let session = said.ok().and_then(|s| s.trim().strip_prefix("0 ").and_then(|p| p.parse::<i32>().ok()));
+                let members = session.map(session_members).unwrap_or_default();
+                let closed = self.run(&["kill-pane", "-t", block]).map(|_| ());
+                if let Some(sid) = session {
+                    hang_up(sid, &members);
+                }
+                closed
             }
         }
     }
@@ -258,6 +278,51 @@ impl Rex {
             program: said["foreground"]["name"].as_str().map(String::from),
             last_exit: Some(&said["last_exit"]).filter(|v| !v.is_null()).map(|v| v.to_string()),
         })
+    }
+}
+
+/// The processes in session `sid`: a tmux pane's process and all it
+/// started that didn't leave for a session of their own. None when `sid`
+/// isn't a session leader that's still there, or is titand's own session.
+fn session_members(sid: i32) -> Vec<i32> {
+    if sid <= 1 || unsafe { libc::getsid(sid) } != sid || unsafe { libc::getsid(0) } == sid {
+        return Vec::new();
+    }
+    in_session(sid)
+}
+
+/// The processes in session `sid` now, its leader gone or not.
+fn in_session(sid: i32) -> Vec<i32> {
+    let Ok(out) = Command::new("ps").args(["-eo", "pid="]).output() else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|p| p.parse::<i32>().ok()).filter(|&pid| pid > 1 && unsafe { libc::getsid(pid) } == sid).collect()
+}
+
+/// SIGHUP to each of `members` still in session `sid`, then to the ones
+/// the session has by the time its leader is gone (what it started while
+/// it was closing), until a look finds none new; a second at most. The
+/// session's id can't go to another while one of it lives, so whatever is
+/// in it is the pane's. Nothing when `members` is empty (`sid` wasn't a
+/// live session leader when looked at).
+fn hang_up(sid: i32, members: &[i32]) {
+    let hup = |pid: i32| {
+        if unsafe { libc::getsid(pid) } == sid {
+            unsafe { libc::kill(pid, libc::SIGHUP) };
+        }
+    };
+    if members.is_empty() {
+        return;
+    }
+    let mut done: std::collections::HashSet<i32> = members.iter().copied().collect();
+    members.iter().for_each(|&pid| hup(pid));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let leader_gone = unsafe { libc::getsid(sid) } != sid;
+        let new: Vec<i32> = in_session(sid).into_iter().filter(|pid| done.insert(*pid)).collect();
+        new.iter().for_each(|&pid| hup(pid));
+        if (leader_gone && new.is_empty()) || std::time::Instant::now() >= end {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 

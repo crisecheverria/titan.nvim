@@ -73,11 +73,13 @@ local function make(current)
     return ""
   end
   local parts = {}
+  local new = State.notes_new
   for n, sp in ipairs(State.spaces) do
+    local mark = M.mark(sp) .. (new[sp.id] and "✎" or "")
     if current and sp.id == current.id then
-      parts[#parts + 1] = ("%%#TitanSpaceCurrent# %d%s %s "):format(n, M.mark(sp), plain(short(sp.name or sp.id)))
+      parts[#parts + 1] = ("%%#TitanSpaceCurrent# %d%s %s "):format(n, mark, plain(short(sp.name or sp.id)))
     else
-      parts[#parts + 1] = ("%%#TitanSpace# %d%s "):format(n, M.mark(sp))
+      parts[#parts + 1] = ("%%#TitanSpace# %d%s "):format(n, mark)
     end
   end
   return table.concat(parts) .. "%*"

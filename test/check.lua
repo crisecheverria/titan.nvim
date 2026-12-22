@@ -750,9 +750,20 @@ do
       vim.api.nvim_set_current_win(pwin)
     end
     vim.cmd("stopinsert")
+    local was, from = View.panes[keys[2]], #calls
     titan.open(keys[1])
     check(wait(3000, function() return View.panes[keys[2]] == nil and View.panes[keys[1]] ~= nil end),
       "another session in that prompt closes its mddog pane and opens its own: " .. vim.inspect(View.panes))
+    -- In the old pane's place: split from it, which closes after, so a
+    -- window beside it (a Space's note) doesn't grow into its place.
+    local split_at, close_at
+    for i = from + 1, #calls do
+      local c = calls[i]
+      if c[2] == "split" and not split_at then split_at = i; split = table.concat(c, " ") end
+      if c[2] == "block" and c[3] == "close" and c[4] == was then close_at = close_at or i end
+    end
+    check(split_at and close_at and split_at < close_at and split:find("-b " .. was, 1, true),
+      "the new pane is split from the old one, which closes after: " .. tostring(split) .. " " .. tostring(split_at) .. "<" .. tostring(close_at))
     vim.cmd("stopinsert")
     View.close_all()
     vim.g.neorex = nil
