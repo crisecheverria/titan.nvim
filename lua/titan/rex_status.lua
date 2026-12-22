@@ -17,6 +17,11 @@ local M = {}
 -- writing to a terminal (`path` nil: Neovim's own).
 M.run = require("titan.run")
 M.exe = Rex.exe
+-- Whether Neovim draws in a terminal: a headless one (a script, a check)
+-- has none of its own to write to.
+function M.has_ui()
+  return #vim.api.nvim_list_uis() > 0
+end
 function M.write(path, bytes)
   if not path then
     return pcall(vim.api.nvim_chan_send, 2, bytes)
@@ -137,7 +142,7 @@ function M.refresh(feed)
   end
   last = now
   if not Config.neorex() then
-    return M.write(nil, report)
+    return M.has_ui() and M.write(nil, report)
   end
   tty_of(feed.prompt, function(path, block)
     -- Something newer was sent meanwhile: that one stands.

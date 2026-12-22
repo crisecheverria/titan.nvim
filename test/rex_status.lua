@@ -16,6 +16,7 @@ end
 local S = require("titan.rex_status")
 local sent, asked = {}, {}
 S.exe = function() return "rex" end
+S.has_ui = function() return true end
 S.write = function(path, bytes)
   sent[#sent + 1] = { path = path, bytes = bytes }
   return true
