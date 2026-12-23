@@ -48,6 +48,23 @@ Neovide also shows a progress bar while Claude works.
 - Rust, through [rustup](https://rustup.rs): titan.nvim builds `titand` with it
 - For Rex: Rex (macOS), and neorex and mddog through `:Titan tools` (`curl`, `tar`)
 
+### Other plugins
+
+titan.nvim needs no other plugin. It works better with these, when you
+have them:
+
+- [snacks.nvim](https://github.com/folke/snacks.nvim)'s picker shows the
+  lists of sessions, Spaces and commands in your own picker layout, and
+  `x` or `d` on a row of `:Titan spaces` deletes that Space. Turn it on
+  with `require("snacks").setup({ picker = { enabled = true } })`. Without
+  it, lists use whatever picker your `vim.ui.select` has, or Neovim's
+  plain one.
+- [render-markdown.nvim](https://github.com/MeanderingProgrammer/render-markdown.nvim)
+  draws the conversation's Markdown when it is loaded. Without it,
+  titan.nvim draws it itself.
+
+With neorex in Rex, these lists open in Rex's palette instead.
+
 ## Install
 
 The first time you use it, titan.nvim builds `titand` in its own folder

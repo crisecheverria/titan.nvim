@@ -15,6 +15,7 @@ key, and the setup options.
   - [neorex](https://github.com/alexrlocke/neorex), with Rex: Neovim whose windows are Rex panes (see [neorex](#neorex))
   - `:Titan tools` downloads both, at versions titan.nvim pins; that needs `curl` and `tar`
   - Google Chrome and `npx` (Node): the sessions' browser
+  - Neovim plugins: snacks.nvim's picker and render-markdown.nvim (see [Other plugins](../README.md#other-plugins)); none is needed
   - Notifications: `terminal-notifier` on macOS (clickable), `notify-send` on Linux
 
 ## Install, every way
