@@ -133,7 +133,7 @@ In the prompt box:
 | `<C-v>` | Attaches a copied picture (a screenshot on the clipboard); with none, `<C-v>` as always. In Neovide `<D-v>` (Cmd+V) too, which pastes the text when no picture is copied. macOS, or Linux with `wl-paste` or `xclip` |
 | `<C-c>` | Interrupts |
 | `<M-a>` / `<M-A>` / `<M-d>` | Allows once, allows always, or denies what waits on you, without leaving the prompt (in the feed too) |
-| `<M-g>` | Goes to what waits on you: its change for an edit, else its line in the feed |
+| `<M-g>` | Goes to what waits on you: its change for an edit, else its line in the feed. Under neorex, the end of the session's mddog pane, where a command Claude wants to run shows in full until you answer |
 | `<M-b>` | Jumps to the latest reply (in the feed too, and under neorex in the session's mddog pane). When the feed is scrolled up past its last line, a small ↓ Latest button at its foot does the same when clicked |
 | `@` | Completes a file or folder in the session's folder, as `@path`, which Claude reads |
 | `/` (at the start) | Completes the session's slash commands |

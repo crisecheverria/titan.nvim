@@ -683,6 +683,30 @@ do
         "and goes once answered or left: " .. file():sub(-80))
       vim.ui.select = saved_select
     end
+    -- A permission waiting shows in full at the end of the pane too (the
+    -- prompt's bar and Rex's palette cut it), <M-g> goes there, and it goes
+    -- once answered.
+    do
+      local script = "for f in $(ls src); do\n  echo \"checking $f with a long line Rex would cut short\"\ndone"
+      local item = { id = "perm-x", kind = "permission", status = "pending", name = "Bash", command = script,
+        description = "Checks each file", request_id = "req-x" }
+      g.queue[#g.queue + 1] = { type = "append", items = { item } }
+      g:flush()
+      check(wait(1000, function() return file():find("## Bash wants", 1, true) ~= nil and file():find(script, 1, true) ~= nil end)
+        and file():find("Checks each file", 1, true) ~= nil, "a permission waiting shows whole in the session's pane: " .. file():sub(-200))
+      local mdd = View.panes[keys[2]]
+      vim.api.nvim_set_current_win(vim.fn.win_findbuf(g.prompt)[1])
+      local before = #calls
+      vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<M-g>", true, false, true), "x", false)
+      local sent = false
+      for i = before + 1, #calls do
+        if calls[i][2] == "send" and calls[i][4] == mdd and calls[i][5] == "G" then sent = true end
+      end
+      check(sent, "<M-g> in the prompt shows it, at mddog's end")
+      g.queue[#g.queue + 1] = { type = "update", items = { vim.tbl_extend("force", item, { status = "allowed" }) } }
+      g:flush()
+      check(wait(1000, function() return file():find("## Bash wants", 1, true) == nil end), "and goes once answered: " .. file():sub(-80))
+    end
     -- A split made from a picker's float over the prompt (snacks opens a
     -- file so) is from the prompt: beside mddog too.
     do

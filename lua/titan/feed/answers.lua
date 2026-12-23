@@ -3,6 +3,7 @@
 
 local Items = require("titan.feed.items")
 local Questions = require("titan.questions")
+local View = require("titan.view")
 local F = require("titan.feed.base")
 
 -- The newest question or permission still waiting on the person.
@@ -20,6 +21,13 @@ end
 -- Takes the person to what is waiting, and for a question asks it.
 function F:to_pending(b, row)
   local win = vim.fn.win_findbuf(self.buf)[1]
+  if not win and View.panes[self.key] then
+    -- Under neorex the session's pane is mddog: what waits is at its end.
+    View.to_end(self.key)
+    if not Items.is_question(b.item) then
+      return vim.notify("Titan: what Claude wants is at the end of the session's pane: <M-a> allow · <M-A> always · <M-d> deny")
+    end
+  end
   if win then
     vim.cmd("stopinsert")
     vim.api.nvim_set_current_win(win)
@@ -75,6 +83,34 @@ function F:answer_block(b, op)
   elseif k == "trust" and op ~= "deny" then
     self:request({ op = "trust" })
   end
+end
+
+-- A permission as Markdown: who wants what, the command or file whole.
+local function permission_markdown(item)
+  local out = { ("## %s wants"):format(item.name or "Claude") }
+  local what = Items.asked(item) or item.text
+  if type(what) == "string" and what ~= "" then
+    local fence = what:find("```", 1, true) and "~~~~" or "```"
+    out[#out + 1] = ("%s%s\n%s\n%s"):format(fence, item.command and "sh" or "", what, fence)
+  end
+  if type(item.description) == "string" and item.description ~= "" and item.description ~= what then
+    out[#out + 1] = item.description
+  end
+  out[#out + 1] = "*In the prompt: <M-a> allow · <M-A> always · <M-d> deny*"
+  return table.concat(out, "\n\n") .. "\n"
+end
+
+-- Under neorex the session's pane is mddog, not the feed: a permission
+-- waiting is shown there in full until it's answered, since Rex's palette
+-- and the prompt's bar cut it short. Questions show there when asked.
+function F:show_waiting()
+  local b = self:pending()
+  local md = b and not Items.is_question(b.item) and permission_markdown(b.item) or nil
+  if md == self.shown_ask then
+    return
+  end
+  self.shown_ask = md
+  View.question(self.key, md)
 end
 
 return F

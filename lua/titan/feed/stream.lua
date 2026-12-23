@@ -120,6 +120,7 @@ function F:flush()
   end
   self:winbar()
   self:follow_diff()
+  self:show_waiting()
   self:jump_button()
   self:place_pictures()
 end
