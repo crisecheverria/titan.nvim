@@ -7,7 +7,8 @@ here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/.." && pwd)
 # functions, options and keys, Spaces on screen (the strip, their tab pages),
 # what a reply arriving costs, what is downloaded, the reader in each terminal,
 # Titan's own Markdown style, what :Titan end asks, where the rest is
-# asked, and what neorex's own vim.ui doesn't take, each on its own.
+# asked, what neorex's own vim.ui doesn't take, and :checkhealth titan,
+# each on its own.
 if [ "$1" != flood ]; then
   nvim --headless -u NONE -l "$here/architecture.lua"
   nvim --headless -u NONE -l "$here/architecture_breaks.lua"
@@ -24,6 +25,7 @@ if [ "$1" != flood ]; then
   nvim --headless -u NONE -l "$here/end.lua"
   nvim --headless -u NONE -l "$here/palette.lua"
   nvim --headless -u NONE -l "$here/neorex.lua"
+  nvim --headless -u NONE -l "$here/health.lua"
 fi
 w=$(mktemp -d /tmp/titan-nvim.XXXX); w=$(cd "$w" && pwd -P)
 mkdir -p "$w/claude" "$w/project" "$w/support" "$w/mcp"

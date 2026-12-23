@@ -131,6 +131,7 @@ No sessions, no windows of Titan's.
 |---|---|
 | `init` | `require("titan")`: `setup()`, and each public function and the module it lives in |
 | `command` | `:Titan`: each subcommand and the function it runs |
+| `health` | `:checkhealth titan`: what titan.nvim needs, and what's missing; it only looks |
 
 ## Adding things
 

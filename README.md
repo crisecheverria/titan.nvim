@@ -91,6 +91,10 @@ require("titan").setup()
 
 After an update, run `:Titan build`, then `:Titan restart`.
 
+`:checkhealth titan` says whether everything titan.nvim needs is there,
+and what to run for what's missing. It only looks: it builds, downloads
+and starts nothing.
+
 ## Sessions
 
 | Command | What it does |

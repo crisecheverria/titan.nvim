@@ -128,6 +128,13 @@ M.values = defaults
 -- The `ask` above, to tell a setup's own from it.
 M.default_ask = defaults.ask
 
+-- Every option setup() takes, those that are nil unless set too
+-- (:checkhealth titan names the others).
+M.known = { socket = true, reader_whole = true, lists = true }
+for name in pairs(defaults) do
+  M.known[name] = true
+end
+
 local users = {}
 
 -- `use(values)` now, and again each time setup() changes them.
