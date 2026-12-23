@@ -15,6 +15,9 @@
 - `x` or `d` on a row of `:Titan spaces` (`<C-x>` while typing) deletes that Space, as `:Titan space delete` does, with Snacks' picker; its title says so.
 - `<C-v>` in the prompt attaches a copied picture (a screenshot on the clipboard), which a terminal can't paste; with none, it does what it always does. In Neovide `<D-v>` (Cmd+V) attaches a picture too, or pastes the text.
 - `:Titan side` opens a session in a column at the right of the tab (or `left`), its prompt under it, and closes it again; `:Titan side left|right` moves it. Options `side` and `side_width`.
+- `:Titan commands` lists every `:Titan` command with what it does; picking one runs it. `:Titan <Tab>` completes in alphabetical order.
+- Under neorex the prompt's pane is a quarter of the session's place, not 15%, so more of the command line's completion list shows; `prompt_share` sets it.
+- Where Spaces share a tab page (under neorex, or `space_tabs = false`), a Space's note hides when you go to another session and comes back with its own.
 - `prompt_height` sets how many rows the prompt opens with (6).
 - Spaces: a name, a goal and a session working in a git worktree of its own (`:Titan space`, `:Titan spaces`, `:Titan board`).
 - `:Titan new` without a folder asks which, Neovim's filled in.

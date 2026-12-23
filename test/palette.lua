@@ -107,6 +107,27 @@ local function everything(where, name)
   end
 end
 
+-- :Titan commands: every subcommand, each said, and the one picked runs.
+local function commands(where, name)
+  require("titan.command")()
+  local ran = 0
+  local inbox = require("titan.inbox")
+  local open = inbox.open
+  inbox.open = function() ran = ran + 1 end
+  local asked = run(function() vim.cmd("tab Titan commands") end, { 3 })
+  inbox.open = open
+  check(places(asked) == where .. " select" and ran == 1 and #vim.api.nvim_list_tabpages() == 1,
+    name .. ", :Titan commands asks there and runs the one picked, with no tab left: " .. places(asked) .. " " .. ran)
+  local said, off = {}, {}
+  for _, c in ipairs(asked[1].items) do
+    said[c[1]:match("^%S+")] = c[2] ~= ""
+  end
+  for _, sub in ipairs(vim.fn.getcompletion("Titan ", "cmdline")) do
+    if sub ~= "commands" and not said[sub] then off[#off + 1] = sub end
+  end
+  check(#off == 0, name .. ", it lists every subcommand: missing " .. table.concat(off, " "))
+end
+
 -- What stays out of the palette under neorex: Claude's questions, a session
 -- asking to run a command, and whatever a setup's own `ask` asks.
 local function stays()
@@ -164,6 +185,7 @@ local only = arg[1]
 if not only or only == "neorex" then
   vim.g.neorex = true
   everything("Rex", "under neorex")
+  commands("Rex", "under neorex")
 end
 if not only or only == "stays" then
   vim.g.neorex = true
@@ -172,6 +194,7 @@ end
 if not only or only == "elsewhere" then
   vim.g.neorex = nil
   everything("Neovim", "outside neorex")
+  commands("Neovim", "outside neorex")
   -- `neorex = false` in the setup turns neorex's ways off, these too.
   vim.g.neorex = true
   titan.config.neorex = false

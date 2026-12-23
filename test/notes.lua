@@ -58,6 +58,39 @@ vim.api.nvim_buf_set_lines(buf, plan, plan, false, { "- [ ] a step" })
 vim.cmd("silent write")
 check(#sent == 2, "a change outside Steer sends nothing")
 
+-- One tab page for all (neorex, or space_tabs = false): the note hides when
+-- another session shows, and comes back with its Space's.
+titan.config.space_tabs = false
+titan.config.follow_folder = false
+vim.cmd("silent! only | enew")
+C.sessions = { { key = "a1", title = "Docs" }, { key = "a2", title = "Two" } }
+C.spaces[2].agent = "a2"
+local function shown(p) return #vim.fn.win_findbuf(vim.fn.bufnr(p)) end
+local other = Notes.path(C.spaces[2])
+titan.open("a1")
+titan.note("sp1")
+check(shown(path) == 1, "the note shows beside its Space's session")
+vim.api.nvim_buf_set_lines(0, -1, -1, false, { "not saved" })
+titan.open("a2")
+check(shown(path) == 0 and #vim.api.nvim_tabpage_list_wins(0) == 2, "opened from the note, another Space's session hides it")
+check(table.concat(vim.api.nvim_buf_get_lines(vim.fn.bufnr(path), 0, -1, false), "\n"):find("not saved", 1, true) ~= nil and vim.bo[vim.fn.bufnr(path)].modified, "with what isn't saved kept")
+titan.note("sp2")
+titan.open("a1")
+check(shown(path) == 1 and shown(other) == 0, "going back shows its own note, not the other's")
+check(vim.api.nvim_get_current_buf() == C.feeds.a1.prompt, "with the prompt focused")
+vim.api.nvim_win_close(vim.fn.win_findbuf(vim.fn.bufnr(path))[1], true)
+titan.open("a2")
+check(shown(other) == 1, "the other's comes back with it")
+titan.open("a1")
+check(shown(path) == 0, "a note you closed stays closed")
+sp.agent = "a3"
+C.sessions[3] = { key = "a3", title = "Docs again" }
+titan.open("a2")
+titan.note("sp1")
+titan.open("a2")
+titan.open("a3")
+check(shown(path) == 1, "a Space with a new session gets its note back")
+
 print(failed == 0 and "notes: all ok" or ("notes: " .. failed .. " failed"))
 vim.cmd("silent! %bwipeout!")
 vim.fn.delete(root, "rf")

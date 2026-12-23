@@ -124,6 +124,21 @@ vim.api.nvim_create_autocmd("WinNew", {
   end,
 })
 
+-- Buffer `buf` in a window split from prompt window `pwin`, which goes
+-- beside the mddog pane (V.split_from) and is the current one after.
+function V.beside(pwin, buf)
+  vim.api.nvim_set_current_win(pwin)
+  vim.cmd("vsplit")
+  local win = vim.api.nvim_get_current_win()
+  -- A split takes its window's settings: the prompt's bar, no numbers
+  -- and its fixed height aren't the file's.
+  for _, o in ipairs({ "winbar", "number", "relativenumber", "signcolumn", "winfixheight", "winhighlight" }) do
+    vim.wo[win][o] = vim.api.nvim_get_option_value(o, { scope = "global" })
+  end
+  vim.api.nvim_win_set_buf(win, buf)
+  return win
+end
+
 -- The session whose prompt was in window `win` and isn't shown any more:
 -- the buffer that took its place pushed it out.
 local function pushed_out(win)
@@ -162,15 +177,7 @@ vim.api.nvim_create_autocmd("BufWinEnter", {
       end
       local cursor = vim.api.nvim_win_get_cursor(win)
       vim.api.nvim_win_set_buf(win, feed.prompt)
-      vim.api.nvim_set_current_win(win)
-      vim.cmd("vsplit")
-      local file = vim.api.nvim_get_current_win()
-      -- A split takes its window's settings: the prompt's bar, no numbers
-      -- and its fixed height aren't the file's.
-      for _, o in ipairs({ "winbar", "number", "relativenumber", "signcolumn", "winfixheight", "winhighlight" }) do
-        vim.wo[file][o] = vim.api.nvim_get_option_value(o, { scope = "global" })
-      end
-      vim.api.nvim_win_set_buf(file, ev.buf)
+      local file = V.beside(win, ev.buf)
       pcall(vim.api.nvim_win_set_cursor, file, cursor)
     end)
   end,

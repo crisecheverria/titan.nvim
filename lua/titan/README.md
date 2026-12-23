@@ -101,7 +101,7 @@ No sessions, no windows of Titan's.
 | `feed.jump` | The ↓ Latest button |
 | `feed.pictures` | Pictures, on the rows kept for them |
 | `feed.windows` | Showing the feed and its prompt, the focus |
-| `feed.parked` | Terminals that hide with their session |
+| `feed.parked` | Terminals and Space notes that hide with their session |
 | `pictures` | Drawing pictures on the screen |
 | `markdown` | Titan's own Markdown style: what to draw, and when |
 | `markdown.draw` | How each piece of it looks |

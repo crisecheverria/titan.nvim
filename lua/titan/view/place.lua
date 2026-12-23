@@ -2,14 +2,18 @@
 -- feed's window, and the feed's window closes. It closes when another
 -- session takes that prompt, or Neovim quits.
 
+local Config = require("titan.config")
 local Mddog = require("titan.mddog")
 local Reader = require("titan.reader")
 local State = require("titan.state")
 local V = require("titan.view.base")
 
 -- The mddog pane's share of the feed's place, in percent; the prompt has
--- the rest. Rex keeps it when its Autobalance Splits is off.
-V.ratio = 85
+-- the rest (`prompt_share`). Rex keeps it when its Autobalance Splits is off.
+local function ratio()
+  local share = tonumber(Config.values.prompt_share) or 0.25
+  return math.floor(100 * (1 - math.min(0.9, math.max(0.1, share))) + 0.5)
+end
 -- Milliseconds given neorex to close the prompt's old pane before the
 -- prompt's pane is focused.
 V.settle = 200
@@ -100,11 +104,13 @@ local function close_others(keep)
 end
 
 -- After `feed` is shown: its mddog pane in its feed's place, or the one
--- already open kept, and the feed's window closed.
-function V.attach(feed)
+-- already open kept, and the feed's window closed. `done()` runs once
+-- that's settled.
+function V.attach(feed, done)
   if not V.on() then
     return
   end
+  done = done or function() end
   local key = feed.key
   local old = close_others(key)
   local function close_old()
@@ -119,6 +125,7 @@ function V.attach(feed)
       if #vim.fn.win_findbuf(feed.buf) > 0 then
         focus_prompt(feed, hide_feed(feed, V.block_of(feed.buf)))
       end
+      done()
     end)
   end
   V.panes[key] = nil
@@ -143,6 +150,7 @@ function V.attach(feed)
         vim.defer_fn(place, 100)
       else
         close_old()
+        done()
       end
       return
     end
@@ -154,18 +162,20 @@ function V.attach(feed)
     end
     local label = "Titan · " .. ((feed.status or {}).title or V.label_of(feed.buf))
     local editor = Mddog.editor()
-    local out = V.run({ V.rex(), "split", "--json", "--focus=false", "--split", "above", "--ratio", tostring(V.ratio), "--label", label, "-b", from,
+    local out = V.run({ V.rex(), "split", "--json", "--focus=false", "--split", "above", "--ratio", tostring(ratio()), "--label", label, "-b", from,
       "--", "/usr/bin/env", "EDITOR=" .. editor, "MDD_HANDOFF=" .. (V.handoff_cmd(key) or ""), Reader.exe(), V.file(key) })
     local ok, said = pcall(vim.json.decode, out or "")
     local block = ok and type(said) == "table" and type(said.block_ids) == "table" and said.block_ids[1] or nil
     close_old()
     if not block then
-      return vim.notify("Titan: couldn't open the session in mddog", vim.log.levels.WARN)
+      vim.notify("Titan: couldn't open the session in mddog", vim.log.levels.WARN)
+      return done()
     end
     V.panes[key] = block
     focus_prompt(feed, hide_feed(feed, anchor))
     -- A session opens on its latest reply.
     V.refresh(key, true)
+    done()
   end
   vim.schedule(place)
 end

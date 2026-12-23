@@ -26,6 +26,8 @@ haven't been tried yet.
 - Rex's tabs show each session working, waiting on you, or done (this
   one without neorex too).
 
+![A session in Rex: the conversation in mddog, with a picture Claude read, and the prompt under it](images/session-rex.png)
+
 `:Titan tools` downloads neorex and mddog at the versions titan.nvim pins
 (it needs `curl` and `tar`). Then start Neovim through neorex in Rex; the
 [advanced guide](docs/advanced.md#neorex) has a shell function that does
@@ -36,6 +38,8 @@ session is a feed in a Neovim buffer, drawn in titan.nvim's own Markdown
 style, with the prompt below it. neorex and the mddog session panes are
 Rex only. You can still open a reply in mddog beside Neovim with `R`.
 Neovide also shows a progress bar while Claude works.
+
+![A session in kitty: the feed with a picture Claude read, and the prompt under it](images/session-kitty.png)
 
 ## Requirements
 
@@ -77,6 +81,7 @@ After an update, run `:Titan build`, then `:Titan restart`.
 | `:Titan` | Lists your sessions; pick one to open it. Those that need you come first (⚑) |
 | `:Titan new [dir]` | Starts a new session in `dir`, or asks which folder |
 | `:Titan end` | Ends the session in view |
+| `:Titan commands` | Lists every `:Titan` command with what it does; pick one to run it |
 
 In the prompt, `<C-s>` sends and `<C-c>` interrupts. In the feed or the
 prompt, `<M-a>`, `<M-A>` and `<M-d>` allow once, allow always or deny

@@ -1,5 +1,6 @@
 -- :Titan and what it takes. Each subcommand loads its part when first run.
 
+local Ask = require("titan.ask")
 local Config = require("titan.config")
 
 -- The function `name` of titan.`module`.
@@ -72,6 +73,73 @@ local subs = {
   end,
 }
 
+-- What :Titan commands lists, in its order: what follows :Titan, and what it
+-- does. `types`: it needs something typed after it.
+local listed = {
+  { "new", "Start a session, in a folder you give" },
+  { "next", "Open the next session that needs you or has news" },
+  { "inbox", "Everything that needs you, across sessions" },
+  { "side", "Open or close a session in a column at the side" },
+  { "rename", "Rename the session in view" },
+  { "model", "Set its model" },
+  { "effort", "Set its effort" },
+  { "mode", "Set its permission mode" },
+  { "workers", "Its summary, workers, timers and watches" },
+  { "workflows", "Its workflow runs, live" },
+  { "mcp", "Its MCP servers" },
+  { "read", "Read the conversation in the Markdown reader" },
+  { "export", "Open the conversation as Markdown" },
+  { "copy", "Copy the conversation as Markdown" },
+  { "share", "Open a copy to give someone, secrets hidden" },
+  { "continue", "Carry on from a shared copy: type its file", types = true },
+  { "close", "Close the feed in view; its session keeps running" },
+  { "end", "End the session in view" },
+  { "spaces", "Pick a Space and go to it" },
+  { "space new", "Make a new Space" },
+  { "space next", "Go to the next Space" },
+  { "space prev", "Go to the Space before" },
+  { "space last", "Go back to the last Space you were in" },
+  { "space delete", "Take a Space out of the list" },
+  { "board", "Where the work stands in the Space in view" },
+  { "note", "The note of the Space in view" },
+  { "browse", "Open the URL under the cursor in your browser" },
+  { "stats", "How late the feed in view is drawing" },
+  { "tools", "Download mddog's reader and neorex, or say where they are" },
+  { "build", "Build titand" },
+  { "restart", "Restart titand; sessions keep running" },
+}
+
+-- :Titan commands: every subcommand with what it does; the one picked runs,
+-- or waits on the command line for what it needs typed.
+function subs.commands()
+  local width = 0
+  for _, c in ipairs(listed) do
+    width = math.max(width, #c[1])
+  end
+  Ask.choose(listed, Ask.list_opts({
+    prompt = "Titan · commands",
+    format_item = function(c)
+      return ("%-" .. width .. "s   %s"):format(c[1], c[2])
+    end,
+    rex = {
+      title = function(c)
+        return c[1]
+      end,
+      subtitle = function(c)
+        return c[2]
+      end,
+    },
+  }), function(c)
+    if not c then
+      return
+    end
+    if c.types then
+      return vim.api.nvim_feedkeys(vim.keycode("<C-\\><C-n>:Titan " .. c[1] .. " "), "n", false)
+    end
+    vim.cmd("Titan " .. c[1])
+  end)
+end
+
 -- The keys space_keys = true sets, as { mode, lhs }, to take away again.
 local mapped = {}
 
@@ -117,9 +185,10 @@ local function starting(words, lead)
 end
 
 -- :Titan space next|prev|last and :Titan board go to a Space's own tab
--- page (the board: the one in view's), whatever :tab or :vert says.
-local function goes_to_tab(sub, rest)
-  return sub == "board" or (sub == "space" and (rest == "next" or rest == "prev" or rest == "last"))
+-- page (the board: the one in view's), whatever :tab or :vert says; and
+-- :Titan commands only asks.
+local function no_place(sub, rest)
+  return sub == "board" or sub == "commands" or (sub == "space" and (rest == "next" or rest == "prev" or rest == "last"))
 end
 
 -- Makes the :Titan command, and the Space keys when they are on.
@@ -128,10 +197,10 @@ return function()
   vim.api.nvim_create_user_command("Titan", function(o)
     local sub, rest = o.args:match("^(%S*)%s*(.*)$")
     -- :tab Titan, :vert Titan, :split Titan: a place of its own first;
-    -- not for those that go to a Space's own tab page, which would leave
-    -- that place empty behind.
+    -- not for those that wouldn't use it (no_place), which would leave it
+    -- empty behind.
     local before = vim.api.nvim_get_current_win()
-    if goes_to_tab(sub, rest) then
+    if no_place(sub, rest) then
       -- no place made
     elseif o.smods.tab ~= -1 then
       -- Under neorex (one tab page) a pane beside instead of a tab.
@@ -178,7 +247,9 @@ return function()
       elseif line:match("^%S+%s+space%s") then
         return starting({ "delete", "last", "new", "next", "prev" }, lead)
       end
-      return starting(vim.tbl_keys(subs), lead)
+      local names = vim.tbl_keys(subs)
+      table.sort(names)
+      return starting(names, lead)
     end,
   })
 end

@@ -110,6 +110,7 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 | `:Titan tools` | Downloads mddog's reader and neorex at the versions titan.nvim pins, unless they're there, and says where each one is (see [neorex](#neorex)) |
 | `:Titan close` | Closes the feed in view; the session keeps running |
 | `:Titan end` | Ends the session in view |
+| `:Titan commands` | Lists every `:Titan` command with what it does; picking one runs it |
 | `:Titan stats` | Shows how late the feed in view is drawing |
 | `:Titan browse [url]` | Opens `url`, or the one under the cursor, in your own browser |
 | `:Titan side [left\|right]` | Opens the session in view (or one you pick) in a column at the side of the tab, its prompt under it, as chat sidebars sit beside the code; again closes it. `left` or `right` opens it there, or moves it. The column keeps its width (`side_width`) when windows even out |
@@ -198,8 +199,9 @@ Under neorex:
 - A session's pane is mddog, not the Neovim feed: the whole conversation
   since the last `/clear`, its pictures, and the reply being written as it
   comes. It stays at the end unless you scroll up. The prompt stays a
-  Neovim pane under it, 15% of its height when Rex's Autobalance Splits
-  setting is off (neorex asks for it off too). This needs mddog; without
+  Neovim pane under it, a quarter of its height (`prompt_share = 0.25`)
+  when Rex's Autobalance Splits setting is off (neorex asks for it off
+  too). The command line's completion list is drawn inside that pane. This needs mddog; without
   it the feed stays in Neovim.
 - neorex has one tab page, so a change Claude asks to make opens before
   and after in two panes instead of a tab, as do `:tab Titan` and
@@ -542,6 +544,7 @@ require("titan").setup({
   side = "right",        -- :Titan side's column: "right" or "left" (:Titan side left|right moves it)
   side_width = 0.4,      -- its width: columns, or a share of the screen when 1 or less
   prompt_height = 6,     -- the prompt's rows when it opens; :resize still changes it
+  prompt_share = 0.25,   -- under neorex: the prompt pane's share of the session's place
   space_tabs = true,     -- a Space opens in a tab page of its own, in its worktree; false: where you are
   space_keys = false,    -- true: <C-1>..<C-9>, <C-,>, <C-.>, <C-`> go to Spaces (Neovide, kitty, Ghostty)
   space_notes = false,   -- { folder = "~/notes/spaces", groups = {...} }: a note for each Space (:Titan note)

@@ -43,7 +43,7 @@ for name, value in pairs(titan.config) do
 end
 want = [[
   ask=f() auto_diff=true cmd={} drops=true follow_folder=true frame_ms=16
-  markdown=true neorex=true notify=true pictures=12 progress=true prompt_height=6 reader=mdd rex_status=true side=right
+  markdown=true neorex=true notify=true pictures=12 progress=true prompt_height=6 prompt_share=0.25 reader=mdd rex_status=true side=right
   side_width=0.4 space_keys=false space_notes=false space_tabs=true space_title=true tools=true
   view=mddog
 ]]
@@ -55,7 +55,7 @@ C.request = function() end
 
 local subs = vim.fn.getcompletion("Titan ", "cmdline")
 want = [[
-  board browse build close continue copy effort end export inbox mcp mode model
+  board browse build close commands continue copy effort end export inbox mcp mode model
   new next note read rename restart share side space spaces stats tools workers
   workflows
 ]]

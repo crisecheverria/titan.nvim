@@ -74,6 +74,33 @@ local function fix_height(win)
   end
 end
 
+local function shows(win, var)
+  return vim.b[vim.api.nvim_win_get_buf(win)][var] ~= nil
+end
+
+-- The window a feed takes in this tab: the feed's already there, else the
+-- current one. Run from a prompt, a note or a terminal with no feed window
+-- (under neorex the feed's place is a mddog pane), a new one above the
+-- prompt, which keeps its own.
+local function feed_place()
+  local here = vim.api.nvim_get_current_win()
+  if shows(here, "titan_feed") then
+    return here
+  end
+  local win = Parked.window_with("titan_feed")
+  if win then
+    return win
+  end
+  local beside = shows(here, "titan_prompt") or Parked.owner_of(vim.api.nvim_win_get_buf(here))
+  local prompt = beside and Parked.window_with("titan_prompt")
+  if not prompt then
+    return here
+  end
+  vim.api.nvim_set_current_win(shows(here, "titan_prompt") and here or prompt)
+  vim.cmd("aboveleft split")
+  return vim.api.nvim_get_current_win()
+end
+
 -- Shows the feed with its prompt under it. Switching sessions reuses the
 -- feed and prompt windows already in this tab; else the feed takes the
 -- current window. `opts.here`: the current window, a place made for it
@@ -81,18 +108,7 @@ end
 -- the sessions already in view left as they are.
 function F:show(opts)
   local alone = opts and opts.here
-  local here = vim.api.nvim_get_current_win()
-  local win = alone and here or vim.b[vim.api.nvim_win_get_buf(here)].titan_feed and here or Parked.window_with("titan_feed") or here
-  if not alone and vim.b[vim.api.nvim_win_get_buf(win)].titan_prompt then
-    win = Parked.window_with("titan_feed") or win
-  end
-  -- No feed window, only a prompt's (under neorex the feed's place is a
-  -- mddog pane): the feed gets a window above it, so the prompt keeps its own.
-  if not alone and vim.b[vim.api.nvim_win_get_buf(win)].titan_prompt then
-    vim.api.nvim_set_current_win(win)
-    vim.cmd("aboveleft split")
-    win = vim.api.nvim_get_current_win()
-  end
+  local win = alone and vim.api.nvim_get_current_win() or feed_place()
   Parked.take(win, self.key)
   if not alone then
     Parked.hide_others(self.key, win)
@@ -138,13 +154,29 @@ function F:show(opts)
     vim.wo[pwin].relativenumber = false
     vim.wo[pwin].signcolumn = "no"
   end
-  Parked.bring_back(self.key, win)
+  if not View.on() then
+    Parked.bring_back(self.key, win)
+  end
   self:winbar()
   self:load_completions()
   self:request({ op = "seen" })
   self:focus_prompt()
   -- Under neorex: its conversation in mddog, in the feed's place.
-  View.attach(self)
+  View.attach(self, function()
+    self:bring_back_beside()
+  end)
+end
+
+-- Under neorex, once the session's mddog pane is there: its terminals and
+-- note come back beside that pane, as when they were split from the prompt.
+function F:bring_back_beside()
+  local pwin = vim.api.nvim_buf_is_valid(self.prompt) and vim.fn.win_findbuf(self.prompt)[1]
+  if not pwin then
+    return
+  end
+  Parked.bring_back(self.key, vim.api.nvim_get_current_win(), function(t)
+    View.beside(pwin, t.buf)
+  end)
 end
 
 return F

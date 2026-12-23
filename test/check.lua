@@ -602,47 +602,20 @@ do
   do
     local View, Reader = require("titan.view"), require("titan.reader")
     local saved = { run = View.run, rex = View.rex, cmd = Reader.cmd, block = vim.env.REX_BLOCK, every = View.every }
-    local calls, made, asked = {}, {}, {}
+    local calls = {}
     View.rex = function() return "rex" end
     View.every = 50
     Reader.cmd = "nvim"
     vim.env.REX_BLOCK = "block:me"
-    local function answer(argv)
-      calls[#calls + 1] = argv
-      local cmd = table.concat(argv, " ", 2)
-      if cmd:find("^block ls") then
-        local list = { { block_id = "block:me", window_id = "w1", label = "me" } }
-        local seen = {}
-        for _, w in ipairs(vim.api.nvim_list_wins()) do
-          local tail = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)):match("^titan://[^/]+/(.*)$")
-          -- A second window on the same buffer (:vsplit) is a pane of its
-          -- own, which neorex makes a moment after the window: listed from
-          -- the second time it's asked for.
-          if tail and not seen[tail] then
-            seen[tail] = true
-            list[#list + 1] = { block_id = "block:" .. tail, window_id = "w1", label = tail }
-          else
-            asked[w] = (asked[w] or 0) + 1
-            if asked[w] > 1 then list[#list + 1] = { block_id = "block:win" .. w, window_id = "w1", label = tail or "win" } end
-          end
-        end
-        for b in pairs(made) do list[#list + 1] = { block_id = b, window_id = "w1", label = "mdd" } end
-        return vim.json.encode({ blocks = list })
-      elseif cmd:find("^split") then
-        local b = "block:mdd" .. (#vim.tbl_keys(made) + 1)
-        made[b] = true
-        return vim.json.encode({ block_ids = { b } })
-      elseif cmd:find("^block close") then
-        made[argv[4]] = nil
-        return ""
-      end
-      return ""
-    end
+    local answer = dofile(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)) .. "/fake_rex.lua")(calls)
     -- With `done`, the answer goes to it, as run.lua does (at once here).
     View.run = function(argv, done)
       local out = answer(argv)
       if done then done(out) end
       return out
+    end
+    local function called(argv)
+      return function() return vim.iter(calls):any(function(c) return vim.deep_equal(c, argv) end) end
     end
     vim.g.neorex = true
     local g = C.feeds[keys[2]]
@@ -651,7 +624,7 @@ do
       "under neorex the session opens in mddog in the feed's place, its prompt kept: " .. vim.inspect(View.panes))
     local split
     for _, c in ipairs(calls) do if c[2] == "split" then split = table.concat(c, " ") end end
-    check(split and split:find("-b block:S2", 1, true) and split:find("--split above", 1, true) and split:find(View.file(keys[2]), 1, true),
+    check(split and split:find("-b block:S2", 1, true) and split:find("--split above --ratio 75", 1, true) and split:find(View.file(keys[2]), 1, true),
       "the mddog pane opens above the feed's, on the session's file: " .. tostring(split))
     -- The prompt's old pane closes and Rex hands focus to mddog: focus goes
     -- back to the prompt, now in the feed's pane, so keys reach Neovim.
@@ -680,13 +653,9 @@ do
       vim.cmd("vsplit")
       local new = vim.api.nvim_get_current_win()
       local want = { "rex", "move", "block:win" .. new, "right", mdd }
-      check(wait(2000, function()
-        for _, c in ipairs(calls) do if vim.deep_equal(c, want) then return true end end
-      end), "a window split from the prompt moves beside the session's mddog pane: " .. vim.inspect(want))
+      check(wait(2000, called(want)), "a window split from the prompt moves beside the session's mddog pane: " .. vim.inspect(want))
       local focus = { "rex", "focus", "block:win" .. new }
-      check(wait(1000, function()
-        for _, c in ipairs(calls) do if vim.deep_equal(c, focus) then return true end end
-      end), "and has Rex's focus, so its keys (the inbox's a, A) go to it")
+      check(wait(1000, called(focus)), "and has Rex's focus, so its keys (the inbox's a, A) go to it")
       vim.api.nvim_win_close(new, true)
       vim.api.nvim_set_current_win(pwin)
     end
@@ -722,9 +691,7 @@ do
       local float = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, { relative = "editor", row = 1, col = 1, width = 10, height = 2 })
       local new = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, { split = "right", win = pwin })
       local want = { "rex", "move", "block:win" .. new, "right", mdd }
-      check(wait(2000, function()
-        for _, c in ipairs(calls) do if vim.deep_equal(c, want) then return true end end
-      end), "a split made from a picker over the prompt moves beside mddog too: " .. vim.inspect(want))
+      check(wait(2000, called(want)), "a split made from a picker over the prompt moves beside mddog too: " .. vim.inspect(want))
       vim.api.nvim_win_close(new, true)
       vim.api.nvim_win_close(float, true)
       vim.api.nvim_set_current_win(pwin)
@@ -743,9 +710,7 @@ do
       end), "a file opened in the prompt's window opens beside it, the prompt kept")
       check(vim.wo[fwin].winbar == "" and vim.wo[fwin].winfixheight == false, "without the prompt's bar or height: " .. vim.wo[fwin].winbar)
       local want = { "rex", "move", "block:win" .. fwin, "right", mdd }
-      check(wait(2000, function()
-        for _, c in ipairs(calls) do if vim.deep_equal(c, want) then return true end end
-      end), "and moves beside mddog: " .. vim.inspect(want))
+      check(wait(2000, called(want)), "and moves beside mddog: " .. vim.inspect(want))
       vim.api.nvim_win_close(fwin, true)
       vim.api.nvim_set_current_win(pwin)
     end
@@ -764,6 +729,29 @@ do
     end
     check(split_at and close_at and split_at < close_at and split:find("-b " .. was, 1, true),
       "the new pane is split from the old one, which closes after: " .. tostring(split) .. " " .. tostring(split_at) .. "<" .. tostring(close_at))
+    -- A Space's note beside mddog hides with its session, and comes back
+    -- beside mddog with it.
+    do
+      local spaces = C.spaces
+      C.spaces = { { id = "n1", name = "one", agent = keys[1] } }
+      vim.api.nvim_set_current_win(vim.fn.win_findbuf(C.feeds[keys[1]].prompt)[1])
+      vim.cmd("vsplit " .. vim.fn.fnameescape(project .. "/note.md"))
+      local note = vim.api.nvim_get_current_buf()
+      vim.b[note].titan_note = "n1"
+      titan.open(keys[2])
+      check(wait(3000, function() return View.panes[keys[2]] ~= nil and #vim.api.nvim_tabpage_list_wins(0) == 1 end)
+        and #vim.fn.win_findbuf(note) == 0 and #vim.fn.win_findbuf(g.prompt) == 1,
+        "under neorex a Space's note hides when another session shows: " .. #vim.api.nvim_tabpage_list_wins(0) .. " windows")
+      titan.open(keys[1])
+      check(wait(3000, function() return #vim.fn.win_findbuf(note) == 1 end), "and comes back with its own")
+      local nwin = vim.fn.win_findbuf(note)[1]
+      local want = { "rex", "move", "block:win" .. nwin, "right", View.panes[keys[1]] }
+      check(wait(2000, called(want)), "beside its mddog pane: " .. vim.inspect(want))
+      check(vim.api.nvim_get_current_buf() == C.feeds[keys[1]].prompt and vim.wo[nwin].winbar == "", "the prompt still focused, the note without its bar")
+      vim.api.nvim_win_close(nwin, true)
+      vim.api.nvim_buf_delete(note, { force = true })
+      C.spaces = spaces
+    end
     vim.cmd("stopinsert")
     View.close_all()
     vim.g.neorex = nil

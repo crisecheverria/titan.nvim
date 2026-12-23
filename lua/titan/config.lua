@@ -70,6 +70,11 @@ local defaults = {
   -- The prompt under a feed: this many rows tall when it opens. :resize
   -- still changes it.
   prompt_height = 6,
+  -- Under neorex the prompt is a Rex pane, with this share of its session's
+  -- place instead (0.1 to 0.9), when Rex's Autobalance Splits is off. The
+  -- command line and its completion list are drawn inside that pane, so a
+  -- taller one shows more of the list.
+  prompt_share = 0.25,
   -- Opening a Space (:Titan spaces, :Titan space <n>) goes to a tab page of
   -- its own, in the Space's worktree, made the first time; its session, board
   -- and terminals stay there. Not under neorex, which has one tab page.
