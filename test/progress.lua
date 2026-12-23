@@ -5,6 +5,12 @@
 -- nvim --headless -u NONE -l test/progress.lua
 local here = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
 vim.opt.rtp:prepend(here)
+-- Neovim before 0.12 has no Progress event, and the plugin sends none it
+-- could hear: nothing to check.
+if vim.fn.exists("##Progress") == 0 then
+  print("skip this Neovim has no Progress event: the progress bar not checked")
+  os.exit(0)
+end
 local titan = require("titan")
 titan.setup({ cmd = false, tools = false, notify = false, socket = vim.fn.tempname(), view = "feed" })
 local C = titan._state()

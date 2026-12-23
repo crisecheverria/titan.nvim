@@ -5,7 +5,9 @@
 -- nvim --headless -u NONE -l test/spaces.lua
 local here = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
 vim.opt.rtp:prepend(here)
-vim.o.columns, vim.o.lines = 200, 50
+-- 'columns' stays: with no screen attached, Neovim 0.11 writes outside its
+-- grid when the strip redraws the tabline after it changed, and crashes.
+vim.o.lines = 50
 local titan = require("titan")
 titan.setup({ cmd = false, tools = false, notify = false, socket = vim.fn.tempname(), view = "feed" })
 local C = titan._state()
