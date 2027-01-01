@@ -7,7 +7,7 @@ and titan.nvim tells you when a session needs you.
 The sessions run in `titand`, a small program beside Neovim, so they keep
 running when you close a feed or restart Neovim.
 
-[![Watch the demo: sessions, Spaces and their notes, in Rex and Neovide](images/demo.jpg)](images/demo.mp4)
+[![Watch the demo: sessions, Spaces and their notes, in Rex and Neovide](images/demo.jpg)](https://cdn.jsdelivr.net/gh/crisecheverria/titan.nvim@main/images/demo.mp4)
 
 *Watch the demo (1:58, no sound): `:Titan`, `:Titan commands`, `:Titan spaces`,
 `:Titan note` and `:Titan space new`, in Rex and then in Neovide.*
