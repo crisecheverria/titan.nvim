@@ -26,32 +26,29 @@ fn space_worker_tools() -> Vec<Value> {
     crate::workers::tools().into_iter().filter(|t| !crate::workers::NOT_FOR_SPACES.contains(&t["name"].as_str().unwrap_or_default())).collect()
 }
 
-/// A standalone session's tools (Benji's): the manual, the terminal's,
-/// and the families it's offered.
-fn standalone_tools(offer: &Offer) -> Vec<Value> {
-    let mut list = vec![crate::manual::tool_for(crate::manual::Book::Benji), crate::terminal_tool::tool(), crate::terminal_tool::read_tool()];
-    list.extend(crate::terminal_tool::editor_tools());
-    list.push(crate::terminal_tool::look_tool());
-    let families: [(bool, fn() -> Vec<Value>); 3] =
-        [(offer.reminders, crate::reminder_tool::tools), (offer.documents, crate::document_tool::tools), (offer.memory, crate::memory_tool::mcp_tools)];
-    list.extend(families.into_iter().filter(|(offered, _)| *offered).flat_map(|(_, tools)| tools()));
-    // Lean, with every tool to switch to: Benji restarts it.
-    if offer.lean {
-        list.push(crate::profile::full_tools_tool());
-    }
-    if offer.session_tools {
-        list.extend(crate::session_tools::tools());
-    }
-    list
-}
-
 /// The tools the helper lists for an offer.
 pub fn tool_list(offer: &Offer) -> Vec<Value> {
     if offer.workers_only {
         return space_worker_tools();
     }
     if offer.standalone {
-        return standalone_tools(offer);
+        let mut list = vec![crate::manual::tool_for(crate::manual::Book::Benji), crate::terminal_tool::tool(), crate::terminal_tool::read_tool()];
+        list.extend(crate::terminal_tool::editor_tools());
+        list.push(crate::terminal_tool::look_tool());
+        if offer.reminders {
+            list.extend(crate::reminder_tool::tools());
+        }
+        if offer.documents {
+            list.extend(crate::document_tool::tools());
+        }
+        // Lean, with every tool to switch to: Benji restarts it.
+        if offer.lean {
+            list.push(crate::profile::full_tools_tool());
+        }
+        if offer.session_tools {
+            list.extend(crate::session_tools::tools());
+        }
+        return list;
     }
     if offer.space {
         let list = space_worker_tools();
@@ -143,27 +140,6 @@ fn local_caller() -> crate::session_tools::Caller {
 /// Serve MCP on `input`/`output` until input ends. `arguments`: the
 /// helper's own (`--agent` …). `default_control`: Titan's control socket
 /// when `--control` is not given.
-/// A standalone session's call the helper answers itself: Benji's manual
-/// (its person may have Benji alone), documents and Benji's memory, when
-/// offered.
-fn answered_here(name: &str, arguments: &Value, offer: &Offer) -> Option<Value> {
-    if name == crate::manual::TOOL {
-        return Some(crate::manual::call_in(crate::manual::Book::Benji, arguments));
-    }
-    if offer.documents && crate::document_tool::is_tool(name) {
-        // In the session's folder, which is the helper's own.
-        return Some(match crate::document_tool::perform(name, arguments, std::env::current_dir().ok().as_deref()) {
-            Ok(done) => result(done, false),
-            Err(why) => result(why, true),
-        });
-    }
-    if offer.memory && crate::memory_tool::is_tool(name) {
-        let said = crate::memory_tool::claude_call_here(name, arguments);
-        return Some(result(said.clone(), said.starts_with("Failed: ")));
-    }
-    None
-}
-
 pub fn serve(arguments: &[String], input: impl BufRead, mut output: impl Write, default_control: &Path) {
     let (agent, socket_path, offer) = Offer::parse(arguments);
     let control = offer.control.clone().map(std::path::PathBuf::from).unwrap_or_else(|| default_control.to_path_buf());
@@ -217,13 +193,21 @@ pub fn serve(arguments: &[String], input: impl BufRead, mut output: impl Write, 
                         reply(id, Ok(answer));
                         continue;
                     }
-                    let answer = answered_here(name, &arguments, &offer).unwrap_or_else(|| {
-                        if session_tool {
-                            call_titan_tool(name, &arguments, None, &control).unwrap_or_else(|| crate::session_tools::perform(name, &arguments, &local_caller()))
-                        } else {
-                            result(format!("{name} needs Titan; this session has only the manual and the session tools."), true)
+                    // Benji's manual: its person may have Benji alone.
+                    let answer = if name == crate::manual::TOOL {
+                        crate::manual::call_in(crate::manual::Book::Benji, &arguments)
+                    } else if offer.documents && crate::document_tool::is_tool(name) {
+                        // In the session's folder, which is the helper's own.
+                        match crate::document_tool::perform(name, &arguments, std::env::current_dir().ok().as_deref()) {
+                            Ok(done) => result(done, false),
+                            Err(why) => result(why, true),
                         }
-                    });
+                    } else if session_tool {
+                        call_titan_tool(name, &arguments, None, &control)
+                            .unwrap_or_else(|| crate::session_tools::perform(name, &arguments, &local_caller()))
+                    } else {
+                        result(format!("{name} needs Titan; this session has only the manual and the session tools."), true)
+                    };
                     reply(id, Ok(answer));
                     continue;
                 }
@@ -381,49 +365,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// tools/list, then a call of `name`.
-    fn list_and_call(name: &str, arguments: Value) -> [Value; 2] {
-        [
-            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": arguments}}),
-        ]
-    }
-
-    /// A standalone helper with `flags`, and no Benji or Titan to ask.
-    fn standalone(flags: &[&str], lines: &[Value]) -> Vec<Value> {
-        let nowhere = Path::new("/tmp/titan-mcp-nowhere/browser.sock");
-        let mut args = vec!["--agent", "a1", "--socket", nowhere.to_str().unwrap(), "--standalone"];
-        args.extend(flags);
-        run(&args, lines, nowhere)
-    }
-
     #[test]
     fn documents_are_answered_here_when_offered() {
-        let ask = list_and_call("document_read", json!({"path": "/nonexistent/a.docx"}));
-        let replies = standalone(&["--documents"], &ask);
+        let nowhere = Path::new("/tmp/titan-mcp-nowhere/browser.sock");
+        let ask = [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "document_read", "arguments": {"path": "/nonexistent/a.docx"}}}),
+        ];
+        let replies = run(&["--agent", "a1", "--socket", nowhere.to_str().unwrap(), "--standalone", "--documents"], &ask, nowhere);
         let names = tool_names(&replies[0]);
         assert!(crate::document_tool::TOOLS.iter().all(|t| names.contains(&t.to_string())), "{names:?}");
         assert_eq!(text(&replies[1]), "There is no document at /nonexistent/a.docx.");
         assert_eq!(replies[1]["result"]["isError"], true);
 
-        let replies = standalone(&[], &ask);
+        let replies = run(&["--agent", "a1", "--socket", nowhere.to_str().unwrap(), "--standalone"], &ask, nowhere);
         assert!(!tool_names(&replies[0]).iter().any(|n| n.starts_with("document_")));
-        assert!(text(&replies[1]).contains("needs Titan"), "{}", text(&replies[1]));
-    }
-
-    #[test]
-    fn memory_is_answered_here_only_when_shared() {
-        let ask = list_and_call("memory_get", json!({"path": "PENDING.md"}));
-        let replies = standalone(&["--memory"], &ask);
-        let names = tool_names(&replies[0]);
-        assert!(crate::memory_tool::NAMES.iter().all(|t| names.contains(&t.to_string())), "{names:?}");
-        // What waits for the person's OK never goes to Claude.
-        assert!(text(&replies[1]).contains("isn't shared with Claude"), "{}", text(&replies[1]));
-        assert_eq!(replies[1]["result"]["isError"], true);
-
-        // Not shared (the default): not listed, and not answered.
-        let replies = standalone(&[], &ask);
-        assert!(!tool_names(&replies[0]).iter().any(|n| n.starts_with("memory_")));
         assert!(text(&replies[1]).contains("needs Titan"), "{}", text(&replies[1]));
     }
 

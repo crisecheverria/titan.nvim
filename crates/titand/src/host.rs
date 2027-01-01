@@ -1,6 +1,6 @@
 //! The sessions titand hosts and the viewers that watch them, with no
 //! socket in sight: `main.rs` hands it what clients send and what they
-//! should get, and calls `tick` as `pace.rs` says. Tests drive it the same way.
+//! should get, and calls `tick` often. Tests drive it the same way.
 //!
 //! Every client gets the session list (`sessions`) whenever it changes,
 //! and `event`s (a session waiting on the person, a turn ended) for
@@ -10,10 +10,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use serde_json::{Value, json};
 use titan_core::ClaudeHome;
@@ -57,8 +55,7 @@ pub enum Kind {
     Conversation,
     /// A task from another session; no workers of its own.
     Worker,
-    /// A Space's session: it does the work in the Space's worktree, and
-    /// leads workers as a conversation does.
+    /// A Space's session: it does the work in the Space's worktree.
     SpaceAgent,
 }
 
@@ -116,13 +113,9 @@ pub struct Host {
     /// Boards being read for a client: (client, its request's id, the answer).
     boards: Vec<(u64, Value, std::sync::mpsc::Receiver<Value>)>,
     clients: HashMap<u64, Client>,
-    /// Woken when a session says something, for a tick to take it in.
-    waker: Waker,
     listed: Value,
     saved: Vec<u8>,
     last_save: Instant,
-    /// The last save failed, and that was said.
-    save_failed: bool,
 }
 
 fn line(v: &Value) -> String {
@@ -150,11 +143,9 @@ impl Host {
             triggers: Default::default(),
             boards: Vec::new(),
             clients: HashMap::new(),
-            waker: Waker::noop().clone(),
             listed: Value::Null,
             saved: Vec::new(),
             last_save: Instant::now(),
-            save_failed: false,
         };
         for s in stored {
             host.restore(s);
@@ -167,7 +158,7 @@ impl Host {
     /// What every session of titand's starts with: its words, its tools
     /// (a worker gets no workers of its own), and where it runs.
     pub(crate) fn prepare(&self, session: &mut AgentSession, key: &str, kind: Kind) {
-        let worker = kind == Kind::Worker;
+        let worker = kind != Kind::Conversation;
         if let Some(claude) = &self.opts.claude {
             session.executable = Some(claude.clone());
         }
@@ -221,7 +212,7 @@ impl Host {
             None => prompt.push(crate::browser::MISSING.into()),
         }
         if kind == Kind::SpaceAgent {
-            prompt.push(crate::spaces::prompt(self.opts.tools.is_some()));
+            prompt.push(crate::spaces::PROMPT.into());
         }
         session.system_prompt = prompt.join(" ");
     }
@@ -320,30 +311,11 @@ impl Host {
         self.last_save = Instant::now();
         let data = store::encode(&self.saved());
         if data != self.saved {
-            match store::write(&data, &self.opts.state_file) {
-                Ok(()) => {
-                    self.saved = data;
-                    self.save_failed = false;
-                }
-                // Tried again at the next save; said once until one works.
-                Err(e) => {
-                    if !self.save_failed {
-                        eprintln!("titand: couldn't save {}: {e}", self.opts.state_file.display());
-                    }
-                    self.save_failed = true;
-                }
+            if let Err(e) = store::write(&data, &self.opts.state_file) {
+                eprintln!("titand: couldn't save {}: {e}", self.opts.state_file.display());
             }
+            self.saved = data;
         }
-    }
-
-    /// What to wake when a session says something, from the next tick on.
-    pub fn wake_with(&mut self, waker: Waker) {
-        self.waker = waker;
-    }
-
-    /// A client waits for something read on a thread, which wakes nobody.
-    pub fn awaits(&self) -> bool {
-        !self.boards.is_empty()
     }
 
     /// A client asked titand to end, as `:Titan restart` does before it
@@ -801,9 +773,8 @@ impl Host {
     pub fn tick(&mut self) {
         let mut events = Vec::new();
         let mut notices = Vec::new();
-        let mut cx = Context::from_waker(&self.waker);
         for h in &mut self.sessions {
-            while let Poll::Ready(Some(e)) = h.rx.poll_next_unpin(&mut cx) {
+            while let Ok(e) = h.rx.try_recv() {
                 h.session.receive(e);
             }
             for e in h.session.take_events() {

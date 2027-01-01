@@ -13,83 +13,37 @@ local I = {}
 
 local panel
 local shown = {} -- the items, as listed
-local answered = {} -- the ids (id_of) of those answered here
-local ABOVE = 2 -- lines over the first item
 
 local MARKS = {
   access = "⚑", permission = "⚑", question = "?", blocked = "⊘", failed = "✗", finished = "●",
 }
 
--- What tells item `it` from the others, however the list is ordered.
-local function id_of(it)
-  return table.concat({ it.word, tostring(it.session), tostring(it.request_id or it.ask or it.item or "") }, "|")
-end
-
--- The row for a cursor on `row` of the items `old`, now that `items` are
--- listed: its item's, wherever that went. One answered here leaves it on
--- the next that is still there; one gone by itself, over the list, on
--- none, so a key meant for it never answers another.
-local function row_after(row, old, items)
-  local at = row - ABOVE
-  if not old[at] then
-    return math.min(row, ABOVE)
-  end
-  local now = {}
-  for n, it in ipairs(items) do
-    now[id_of(it)] = n + ABOVE
-  end
-  while old[at] do
-    local id = id_of(old[at])
-    if now[id] or not answered[id] then
-      return now[id] or 1
-    end
-    at = at + 1
-  end
-  return 1
-end
-
--- Item `it` as a row, with the keys that answer it when it is a question.
-local function row_of(it)
-  local options = ""
-  if it.options and #it.options > 0 then
-    local picks = {}
-    for n, o in ipairs(it.options) do
-      picks[#picks + 1] = ("%d) %s"):format(n, o)
-    end
-    options = "   " .. table.concat(picks, "  ")
-  elseif it.word == "question" then
-    options = "   a answer"
-  end
-  return ("%s %-10s %s · %s · %s%s"):format(MARKS[it.word] or " ", it.word, it.title or "?", it.headline or "", it.waited or "", options)
-end
-
 local function draw(items)
-  local rows = {}
-  for _, win in ipairs(vim.fn.win_findbuf(panel.buf)) do
-    rows[win] = row_after(vim.api.nvim_win_get_cursor(win)[1], shown, items)
-  end
   shown = items
-  -- Those gone are forgotten: a session can finish again.
-  local still = {}
-  for _, it in ipairs(items) do
-    still[id_of(it)] = answered[id_of(it)]
-  end
-  answered = still
   local lines = { "Inbox  (<CR> open · a allow · A always · d deny · 1-9 pick · c clear · r again · q close)", "" }
   if #items == 0 then
     lines[#lines + 1] = "Nothing needs you."
   end
-  vim.list_extend(lines, vim.tbl_map(row_of, items))
-  panel:fill(lines)
-  for win, row in pairs(rows) do
-    vim.api.nvim_win_set_cursor(win, { row, 0 })
+  for _, it in ipairs(items) do
+    local options = ""
+    if it.options and #it.options > 0 then
+      local picks = {}
+      for n, o in ipairs(it.options) do
+        picks[#picks + 1] = ("%d) %s"):format(n, o)
+      end
+      options = "   " .. table.concat(picks, "  ")
+    elseif it.word == "question" then
+      options = "   a answer"
+    end
+    lines[#lines + 1] = ("%s %-10s %s · %s · %s%s"):format(MARKS[it.word] or " ", it.word, it.title or "?", it.headline or "", it.waited or "", options)
   end
+  panel:fill(lines)
 end
 
 function I.refresh()
   if panel:shown() then
     Client:request({ op = "inbox" }, function(m)
-      if m.type == "inbox" and panel:valid() then
+      if m.type == "inbox" then
         draw(m.items or {})
       end
     end)
@@ -97,7 +51,8 @@ function I.refresh()
 end
 
 local function act(how)
-  local it = shown[Panel.row() - ABOVE]
+  -- Two lines over the first item.
+  local it = shown[Panel.row() - 2]
   if not it then
     return
   end
@@ -116,7 +71,6 @@ local function act(how)
   elseif it.word == "question" and how == "allow" and type(it.questions) == "table" and #it.questions > 0 then
     return Questions.ask(it.questions, function(answers)
       if answers then
-        answered[id_of(it)] = true
         Client:request({ op = "answer_question", session = s, request_id = it.request_id, answers = answers })
         vim.defer_fn(I.refresh, 150)
       end
@@ -132,7 +86,6 @@ local function act(how)
   else
     return
   end
-  answered[id_of(it)] = true
   vim.defer_fn(I.refresh, 150)
 end
 

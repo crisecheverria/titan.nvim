@@ -12,7 +12,6 @@ pub mod hooks;
 pub mod home;
 pub mod keep_awake;
 pub mod local_model;
-#[cfg(not(target_os = "macos"))]
 pub mod paths;
 pub mod process;
 pub mod profile;

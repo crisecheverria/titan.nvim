@@ -109,19 +109,9 @@ pub fn branch_for(name: &str) -> String {
 }
 
 /// What a Space's session is told, for the whole session.
-const PROMPT: &str = "You are this Space's agent, working in its own checkout: a worktree of the project on the Space's branch. \
+pub const PROMPT: &str = "You are this Space's agent, working in its own checkout: a worktree of the project on the Space's branch. \
 Commit to that branch as you go, in small steps with clear messages; don't push, merge or open pull requests unless the user asks. \
 Keep replies short and plain: say what changed and what you need from the user, not each step you took.";
-
-/// What a Space's session is told of its workers, over `workers::prompt`.
-const WORKERS: &str = "In this Space, when the goal splits into parts that don't depend on each other, start a worker for each \
-without being asked, with worktree true. A worker's branch starts at your last commit, so commit what it needs first. \
-When a worker is done, check its branch, then ask the user before you merge it into yours.";
-
-/// What a Space's session is told of its place; `workers`: it can start some.
-pub fn prompt(workers: bool) -> String {
-    if workers { format!("{PROMPT} {WORKERS}") } else { PROMPT.into() }
-}
 
 /// The first message of a Space's session.
 pub fn brief(name: &str, goal: &str, project: &str, branch: &str) -> String {

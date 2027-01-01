@@ -18,12 +18,9 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Value};
-
-use crate::seen_files::SeenFiles;
 
 /// How much of an agent's transcript is read, from its end, for what it
 /// is doing now.
@@ -53,11 +50,6 @@ fn run_id(name: &str) -> Option<String> {
 
 /// The runs in conversation folder `folder`, newest first.
 pub fn runs(folder: &Path) -> Vec<Value> {
-    runs_seen(folder, &mut SeenFiles::default())
-}
-
-/// `runs`, for one who asks again and again: only what changed is read.
-pub fn runs_seen(folder: &Path, files: &mut SeenFiles) -> Vec<Value> {
     let mut ids: Vec<String> = Vec::new();
     for dir in [folder.join("subagents").join("workflows"), folder.join("workflows")] {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -67,20 +59,16 @@ pub fn runs_seen(folder: &Path, files: &mut SeenFiles) -> Vec<Value> {
             }
         }
     }
-    let mut runs: Vec<Value> = ids.iter().map(|id| run_seen(folder, id, files)).collect();
+    let mut runs: Vec<Value> = ids.iter().map(|id| run(folder, id)).collect();
     runs.sort_by_key(|r| std::cmp::Reverse(r["started"].as_u64().unwrap_or(0)));
     runs
 }
 
 /// Run `id` of conversation folder `folder`.
 pub fn run(folder: &Path, id: &str) -> Value {
-    run_seen(folder, id, &mut SeenFiles::default())
-}
-
-fn run_seen(folder: &Path, id: &str, files: &mut SeenFiles) -> Value {
     let steps = folder.join("subagents").join("workflows").join(id);
-    let ended = read_json(files, &folder.join("workflows").join(format!("{id}.json")));
-    let script = script_of(folder, id, files);
+    let ended = read_json(&folder.join("workflows").join(format!("{id}.json")));
+    let script = script_of(folder, id);
     let name = ended
         .as_ref()
         .and_then(|e| e["workflowName"].as_str().map(String::from))
@@ -88,9 +76,9 @@ fn run_seen(folder: &Path, id: &str, files: &mut SeenFiles) -> Value {
         .unwrap_or_else(|| "workflow".into());
     let phases: Vec<String> = match ended.as_ref().and_then(|e| e["phases"].as_array()) {
         Some(p) => p.iter().filter_map(|p| p["title"].as_str().map(String::from)).collect(),
-        None => script.as_ref().map(|(_, phases)| phases.to_vec()).unwrap_or_default(),
+        None => script.as_ref().map(|(_, text)| phase_titles(text)).unwrap_or_default(),
     };
-    let agents = agents(&steps, ended.as_deref(), files);
+    let agents = agents(&steps, ended.as_ref());
     let started = ended.as_ref().and_then(|e| e["startTime"].as_u64()).or_else(|| first_written(&steps));
     let status = ended
         .as_ref()
@@ -121,8 +109,8 @@ fn run_seen(folder: &Path, id: &str, files: &mut SeenFiles) -> Value {
 /// The agents of a run, in the order they started: from its journal, with
 /// what the end's file says of each, and for one still going, what its
 /// transcript says it does now.
-fn agents(steps: &Path, ended: Option<&Value>, files: &mut SeenFiles) -> Vec<Value> {
-    let mut out = journal_agents(steps, files);
+fn agents(steps: &Path, ended: Option<&Value>) -> Vec<Value> {
+    let mut out = journal_agents(steps);
     // Agents the journal hasn't named yet, from their own files.
     for id in agent_files(steps) {
         agent_at(&mut out, &id);
@@ -133,13 +121,13 @@ fn agents(steps: &Path, ended: Option<&Value>, files: &mut SeenFiles) -> Vec<Val
         .unwrap_or_default();
     for a in out.iter_mut() {
         let id = a["id"].as_str().unwrap_or_default().to_string();
-        if let Some(meta) = read_json(files, &steps.join(format!("agent-{id}.meta.json"))) {
+        if let Some(meta) = read_json(&steps.join(format!("agent-{id}.meta.json"))) {
             from_meta(a, &meta);
         }
         if let Some(p) = progress.iter().find(|p| p["agentId"] == id.as_str()) {
             from_progress(a, p);
         }
-        from_transcript(a, &steps.join(format!("agent-{id}.jsonl")), &id, files);
+        from_transcript(a, &steps.join(format!("agent-{id}.jsonl")), &id);
     }
     out
 }
@@ -154,10 +142,9 @@ fn agent_at(out: &mut Vec<Value>, id: &str) -> usize {
 }
 
 /// The agents the journal names, and how each stands by it.
-fn journal_agents(steps: &Path, files: &mut SeenFiles) -> Vec<Value> {
+fn journal_agents(steps: &Path) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
-    let journal = files.read(&steps.join("journal.jsonl"), read_lines).unwrap_or_default();
-    for line in journal.iter() {
+    for line in read_lines(&steps.join("journal.jsonl")) {
         let Some(id) = line["agentId"].as_str().filter(|id| is_id(id)) else { continue };
         let i = agent_at(&mut out, id);
         let a = &mut out[i];
@@ -220,8 +207,8 @@ fn from_progress(a: &mut Value, p: &Value) {
 }
 
 /// What its transcript adds: what it last did, unless known, and where it is.
-fn from_transcript(a: &mut Value, transcript: &Path, id: &str, files: &mut SeenFiles) {
-    if let Some(last) = a["last"].is_null().then(|| last_step_seen(transcript, files)).flatten() {
+fn from_transcript(a: &mut Value, transcript: &Path, id: &str) {
+    if let Some(last) = a["last"].is_null().then(|| last_step(transcript)).flatten() {
         a["last"] = last.into();
     }
     if a["label"].is_null() {
@@ -247,58 +234,6 @@ pub fn agent_text(folder: Option<&Path>, run: &str, agent: &str) -> String {
         .and_then(|f| agent_transcript(f, run, agent))
         .map(|p| crate::workers::transcript_all(&crate::transcript::replay_agent(&p, 400), 4_000))
         .unwrap_or_else(|| "No transcript for that agent.".into())
-}
-
-fn last_step_seen(transcript: &Path, files: &mut SeenFiles) -> Option<String> {
-    files.read(transcript, last_step)?.as_ref().clone()
-}
-
-/// A subagent the conversation started itself, as Claude Code's files have
-/// it. What they don't say is left out.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct OwnAgent {
-    /// Its id, which is its task's too while it runs in the background.
-    pub id: String,
-    /// The Agent call that started it.
-    pub call: Option<String>,
-    pub kind: Option<String>,
-    pub title: Option<String>,
-    pub model: Option<String>,
-    pub finished: bool,
-    /// What it last did.
-    pub last: Option<String>,
-    /// When its transcript was begun and last written, in milliseconds.
-    pub started: Option<u64>,
-    pub written: Option<u64>,
-}
-
-/// The subagents the conversation of `folder` started itself, oldest first:
-/// not a workflow's, nor one another subagent started.
-pub fn own_agents(folder: &Path, files: &mut SeenFiles) -> Vec<OwnAgent> {
-    let dir = folder.join("subagents");
-    agent_files(&dir).into_iter().filter_map(|id| own_agent(&dir, id, files)).collect()
-}
-
-/// None when its `.meta.json` isn't there, or is half written.
-fn own_agent(dir: &Path, id: String, files: &mut SeenFiles) -> Option<OwnAgent> {
-    let meta = read_json(files, &dir.join(format!("agent-{id}.meta.json")))?;
-    let nested = meta["spawnDepth"].as_u64().is_some_and(|depth| depth > 1) || meta["inWorkflowRun"] == true;
-    if nested || !meta.is_object() {
-        return None;
-    }
-    let transcript = dir.join(format!("agent-{id}.jsonl"));
-    let said = |key: &str| meta[key].as_str().filter(|s| !s.is_empty()).map(String::from);
-    Some(OwnAgent {
-        call: said("toolUseId"),
-        kind: said("agentType"),
-        title: said("description"),
-        model: said("model"),
-        finished: meta["finished"] == true,
-        last: last_step_seen(&transcript, files),
-        started: created_ms(&transcript),
-        written: std::fs::metadata(&transcript).ok().and_then(|m| m.modified().ok()).and_then(millis),
-        id,
-    })
 }
 
 /// What an agent last did, from the end of its transcript: its last tool
@@ -347,8 +282,8 @@ fn said(result: &Value) -> String {
     clip(&first_line(&text))
 }
 
-/// The script of run `id` (`<name>-<id>.js`): its name and its phases.
-fn script_of(folder: &Path, id: &str, files: &mut SeenFiles) -> Option<(String, Arc<Vec<String>>)> {
+/// The script of run `id` (`<name>-<id>.js`): its name and text.
+fn script_of(folder: &Path, id: &str) -> Option<(String, String)> {
     let suffix = format!("-{id}.js");
     let entry = std::fs::read_dir(folder.join("workflows").join("scripts"))
         .ok()?
@@ -356,8 +291,8 @@ fn script_of(folder: &Path, id: &str, files: &mut SeenFiles) -> Option<(String, 
         .find(|e| e.file_name().to_string_lossy().ends_with(&suffix))?;
     let file = entry.file_name().to_string_lossy().into_owned();
     let name = file.strip_suffix(&suffix).unwrap_or("workflow").to_string();
-    let phases = files.read(&entry.path(), |p| phase_titles(&std::fs::read_to_string(p).unwrap_or_default()))?;
-    Some((name, phases))
+    let text = std::fs::read_to_string(entry.path()).ok()?;
+    Some((name, text))
 }
 
 /// The phases' titles in a script's `meta`: each `title: '...'` (or "..."
@@ -405,16 +340,13 @@ fn clip(s: &str) -> String {
     format!("{}…", s.chars().take(LINE_LIMIT - 1).collect::<String>())
 }
 
-/// None when it isn't there or isn't whole.
-fn read_json(files: &mut SeenFiles, path: &Path) -> Option<Arc<Value>> {
-    let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    files.read(path, read).filter(|v| !v.is_null())
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 fn read_lines(path: &Path) -> Vec<Value> {
-    // One line cut in the middle of a letter doesn't lose the others.
-    std::fs::read(path)
-        .map(|t| String::from_utf8_lossy(&t).lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+    std::fs::read_to_string(path)
+        .map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
         .unwrap_or_default()
 }
 
@@ -441,10 +373,6 @@ fn tail_lines(path: &Path) -> Vec<Value> {
 fn created_ms(path: &Path) -> Option<u64> {
     let meta = std::fs::metadata(path).ok()?;
     let t = meta.created().or_else(|_| meta.modified()).ok()?;
-    millis(t)
-}
-
-fn millis(t: SystemTime) -> Option<u64> {
     Some(t.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
 }
 
@@ -535,53 +463,6 @@ mod tests {
         assert_eq!(a["state"], "stopped");
         assert_eq!(a["model"], "claude-fable-5-2");
         assert_eq!(a["last"], "Bash: grep x");
-        let _ = std::fs::remove_dir_all(&f);
-    }
-
-    #[test]
-    fn the_agents_a_conversation_started_itself() {
-        let f = folder("own");
-        let dir = f.join("subagents");
-        let step = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Edit\",\"input\":{\"file_path\":\"/p/a.rs\"}}]}}\n";
-        let agent = |id: &str, meta: &str| {
-            write(&dir.join(format!("agent-{id}.jsonl")), step);
-            write(&dir.join(format!("agent-{id}.meta.json")), meta);
-        };
-        agent("a1", r#"{"agentType":"Plan","description":"Plan it","toolUseId":"tu1","spawnDepth":1,"model":"opus"}"#);
-        agent("a2", r#"{"description":"Done","toolUseId":"tu2","spawnDepth":1,"finished":true}"#);
-        agent("a3", r#"{"description":"Another agent's","spawnDepth":2}"#);
-        agent("a4", r#"{"description":"Half wri"#);
-        agent("a5", "{}");
-        agent("a6", "[1]");
-        let mut files = SeenFiles::default();
-        let mut found = own_agents(&f, &mut files);
-        found.sort_by(|a, b| a.id.cmp(&b.id));
-        assert_eq!(found.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a1", "a2", "a5"]);
-        let a = &found[0];
-        assert_eq!((a.call.as_deref(), a.kind.as_deref(), a.title.as_deref(), a.model.as_deref()), (Some("tu1"), Some("Plan"), Some("Plan it"), Some("opus")));
-        assert_eq!((a.finished, a.last.as_deref()), (false, Some("Edit: /p/a.rs")));
-        assert!(a.started.is_some() && a.written.is_some());
-        assert!(found[1].finished);
-        // Asked again, nothing is read; one that went on, only its own.
-        let reads = files.reads;
-        assert_eq!(own_agents(&f, &mut files).len(), 3);
-        assert_eq!(files.reads, reads);
-        write(&dir.join("agent-a1.jsonl"), &format!("{step}{}", step.replace("a.rs", "b.rs")));
-        assert!(own_agents(&f, &mut files).iter().any(|a| a.last.as_deref() == Some("Edit: /p/b.rs")));
-        assert_eq!(files.reads, reads + 1);
-        let _ = std::fs::remove_dir_all(&f);
-    }
-
-    #[test]
-    fn an_ended_run_is_read_once() {
-        let f = folder("once");
-        write(&f.join("subagents/workflows/wf_1/journal.jsonl"), "{\"type\":\"started\",\"agentId\":\"a1\"}\n");
-        write(&f.join("workflows/wf_1.json"), "{\"workflowName\":\"x\",\"status\":\"completed\"}");
-        let mut files = SeenFiles::default();
-        let first = runs_seen(&f, &mut files);
-        let reads = files.reads;
-        assert_eq!((runs_seen(&f, &mut files), files.reads), (first.clone(), reads));
-        assert_eq!(first, runs(&f));
         let _ = std::fs::remove_dir_all(&f);
     }
 

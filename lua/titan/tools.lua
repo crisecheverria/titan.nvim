@@ -33,16 +33,16 @@ T.pins = {
   },
   neorex = {
     repo = "crisecheverria/neorex",
-    tag = "titan-v0.3.3",
+    tag = "titan-v0.3.2",
     asset = function(os, arch)
       return ("neorex-%s-%s.tar.gz"):format(arch == "arm64" and "aarch64" or arch, os)
     end,
     exe = function(asset) return asset:gsub("%.tar%.gz$", "") .. "/bin/neorex" end,
     sha256 = {
-      ["neorex-aarch64-macos.tar.gz"] = "f627517f854f228f96c4b83c2444329fb70e080bd56cf8176af02165fd6f55ae",
-      ["neorex-x86_64-macos.tar.gz"] = "2a9afb8eeb474d73b077e7df105840b4cf34bb88c71e7802e319ca28a380b6ef",
-      ["neorex-aarch64-linux.tar.gz"] = "cac4ba2750318345d20767971a2290cd4aa7e30bbc3e950ee348efba355e6818",
-      ["neorex-x86_64-linux.tar.gz"] = "d4cf42469be1d41b96fbbdee1791c10ab735d52bcae77aacf5bd072224c4c998",
+      ["neorex-aarch64-macos.tar.gz"] = "a1f5a4504a35ed53ef11887138e7b962d32f95a132305af55ef071c69f53e0a6",
+      ["neorex-x86_64-macos.tar.gz"] = "0d1eeed2088613e2ebc399fd447521a5ddf256b01c27268023b466881240ddec",
+      ["neorex-aarch64-linux.tar.gz"] = "ac149dfa6daf6d73e2eabed9d44a0c20817e9c3cba2db2eb8293d90d1aaa1617",
+      ["neorex-x86_64-linux.tar.gz"] = "4713f87eb04bb777ea7eef230cd755ad0cb05daafaa01d7f8038df6d453fc035",
     },
   },
 }

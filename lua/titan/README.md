@@ -121,7 +121,6 @@ No sessions, no windows of Titan's.
 | `mcp` | `:Titan mcp` |
 | `spaces` | Spaces and their board |
 | `tabs` | A tab page for each Space; going from one to another |
-| `tidy` | After a Space is deleted: its tab page goes, and nothing stays in a worktree that is gone |
 | `notes` | `:Titan note`: a Space's note, steering its session on save |
 | `notices` | What comes unasked: a session finished, needs you, or asks to run a command |
 | `revive` | Titan's windows after `:restart` or a session file |

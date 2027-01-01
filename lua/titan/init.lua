@@ -44,8 +44,6 @@ require("titan.notices")
 require("titan.strip")
 -- And a Space's tab page, for a Space picked in :Titan's list.
 require("titan.tabs")
--- And what a deleted Space leaves: its tab page, a folder that is gone.
-require("titan.tidy")
 
 -- The options, read and changed as `require("titan").config`.
 local M = setmetatable({}, {

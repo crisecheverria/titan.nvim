@@ -14,9 +14,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use titand::host::{Host, Options};
-use titand::pace::Pace;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -37,8 +37,6 @@ enum Input {
     Tool(Vec<u8>, titan_core::control::peer::SocketPeer, Sender<Vec<u8>>),
     /// titan_do or titan_panes from a session's helper.
     Control(Vec<u8>, titan_core::control::peer::SocketPeer, Sender<Vec<u8>>),
-    /// A session said something: the next tick takes it in.
-    Woken,
 }
 
 fn main() {
@@ -146,13 +144,13 @@ fn main() {
         }
     }
     let mut host = Host::new(opts);
-    let (mut pace, waker) = Pace::new(tx.clone(), || Input::Woken);
-    host.wake_with(waker);
     let at = socket.clone();
     std::thread::spawn(move || listen(at, tx));
 
+    let tick = Duration::from_millis(8);
     while !STOP.load(Ordering::SeqCst) && !host.quitting() {
-        for input in pace.next(&inputs, host.awaits()) {
+        let started = Instant::now();
+        while let Ok(input) = inputs.try_recv() {
             match input {
                 Input::Joined(id, out) => host.join(id, out),
                 Input::Line(id, v) => host.command(id, &v),
@@ -161,10 +159,12 @@ fn main() {
                     let _ = reply.send(host.tool_call(&line, &peer).to_string().into_bytes());
                 }
                 Input::Control(line, peer, reply) => host.control_call(&line, &peer, reply),
-                Input::Woken => {}
             }
         }
         host.tick();
+        if let Some(rest) = tick.checked_sub(started.elapsed()) {
+            std::thread::sleep(rest);
+        }
     }
     host.shutdown();
     for server in [tool_server, control_server].into_iter().flatten() {

@@ -137,32 +137,6 @@ pub struct Item<S> {
     pub since: SystemTime,
 }
 
-impl<S: PartialEq> Item<S> {
-    /// Whether both are the same thing waiting, whatever its row or its
-    /// deadline is now.
-    pub fn same(&self, other: &Self) -> bool {
-        self.session == other.session
-            && match (&self.kind, &other.kind) {
-                (Kind::Access { ask: a, .. }, Kind::Access { ask: b, .. }) => a == b,
-                (Kind::Permission { request: a, .. }, Kind::Permission { request: b, .. }) => a == b,
-                (Kind::Question { request: a, .. }, Kind::Question { request: b, .. }) => a == b,
-                (Kind::Blocked { item: a, .. }, Kind::Blocked { item: b, .. }) => a == b,
-                (Kind::Failed(_), Kind::Failed(_)) | (Kind::Finished(_), Kind::Finished(_)) => true,
-                _ => false,
-            }
-    }
-}
-
-/// The row selected in `rows`, now that they may have changed: `on`'s,
-/// wherever it went. One `answered` here gives its place `at` to the next;
-/// one gone by itself leaves none selected, so a key meant for it never
-/// answers another.
-pub fn follow<S: PartialEq>(on: Option<&Item<S>>, answered: bool, at: usize, rows: &[&Item<S>]) -> Option<usize> {
-    let last = rows.len().checked_sub(1)?;
-    let Some(on) = on else { return Some(at.min(last)) };
-    rows.iter().position(|r| r.same(on)).or_else(|| answered.then_some(at.min(last)))
-}
-
 /// What a session's feed has waiting on the person: pending requests and
 /// questions, and actions blocked since the person last wrote.
 pub fn from_feed(items: &[FeedItem]) -> Vec<(Kind, SystemTime)> {
@@ -289,27 +263,6 @@ mod tests {
             status,
             answers: None,
         })
-    }
-
-    #[test]
-    fn the_selection_stays_on_its_request() {
-        let ask = |id: &str| Item {
-            session: 1,
-            kind: Kind::Permission { request: id.into(), tool: "Bash".into(), what: id.into(), always: None },
-            since: at(1),
-        };
-        let (one, two, new) = (ask("one"), ask("two"), ask("new"));
-        assert_eq!(follow(None, false, 0, &[&one, &two]), Some(0));
-        // One came in above.
-        assert_eq!(follow(Some(&one), false, 0, &[&new, &one, &two]), Some(1));
-        // Answered elsewhere: none, not the next.
-        assert_eq!(follow(Some(&one), false, 0, &[&two]), None);
-        // Answered here: the next, or the last.
-        assert_eq!(follow(Some(&one), true, 0, &[&two]), Some(0));
-        assert_eq!(follow(Some(&two), true, 1, &[&one]), Some(0));
-        assert_eq!(follow(Some(&one), true, 0, &[]), None);
-        // Another session's request of the same id isn't it.
-        assert!(!one.same(&Item { session: 2, ..ask("one") }));
     }
 
     fn blocked(what: &str, allowed: bool) -> ItemKind {

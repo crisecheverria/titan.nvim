@@ -99,14 +99,12 @@ pub enum SavedSession {
     },
     /// A Markdown file in Titan's viewer.
     Viewer { id: u64, path: String },
-    /// Workflows and Agents.
-    Workflows { id: u64 },
 }
 
 impl SavedSession {
     pub fn id(&self) -> u64 {
         match self {
-            Self::Shell { id, .. } | Self::Browser { id, .. } | Self::Viewer { id, .. } | Self::Workflows { id } => *id,
+            Self::Shell { id, .. } | Self::Browser { id, .. } | Self::Viewer { id, .. } => *id,
             Self::Agent(agent) => agent.id,
         }
     }

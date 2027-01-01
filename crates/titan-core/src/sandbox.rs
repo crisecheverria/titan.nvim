@@ -33,11 +33,6 @@ pub struct Sandbox {
     /// A solo Space's worker started outside the sandbox.
     #[serde(default)]
     pub outside: bool,
-    /// The Space's note, the one file outside the checkout it may read and
-    /// write (`space_notes::sandbox_path`). Found at each start, never kept:
-    /// what is at its path may have become a link since.
-    #[serde(skip)]
-    pub note: Option<String>,
 }
 
 /// How Claude is started in the sandbox.
