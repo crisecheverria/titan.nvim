@@ -18,6 +18,7 @@ pub mod export;
 pub use titan_engine::feed;
 pub use titan_engine::fix_english;
 pub use titan_engine::local_model;
+#[cfg(not(target_os = "macos"))]
 pub mod inbox;
 pub use titan_engine::home;
 pub use titan_engine::keep_awake;

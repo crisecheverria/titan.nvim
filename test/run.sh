@@ -5,8 +5,10 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/.." && pwd)
 # How the modules are layered and that breaking it is caught, the public
 # functions, options and keys, Spaces on screen (the strip, their tab pages),
+# what a deleted Space leaves,
 # what a reply arriving costs, what is downloaded, the reader in each terminal,
-# Titan's own Markdown style, what :Titan end asks, where the rest is
+# which request the inbox's keys answer, titand outliving the Neovim that
+# started it, Titan's own Markdown style, what :Titan end asks, where the rest is
 # asked, what neorex's own vim.ui doesn't take, and :checkhealth titan,
 # each on its own.
 if [ "$1" != flood ]; then
@@ -15,7 +17,10 @@ if [ "$1" != flood ]; then
   nvim --headless -u NONE -l "$here/api.lua"
   nvim --headless -u NONE -l "$here/side.lua"
   nvim --headless -u NONE -l "$here/spaces.lua"
+  nvim --headless -u NONE -l "$here/tidy.lua"
   nvim --headless -u NONE -l "$here/notes.lua"
+  nvim --headless -u NONE -l "$here/inbox.lua"
+  nvim --headless -u NONE -l "$here/start.lua"
   nvim --headless -u NONE -l "$here/progress.lua"
   nvim --headless -u NONE -l "$here/rex_status.lua"
   nvim --headless -u NONE -l "$here/work.lua"

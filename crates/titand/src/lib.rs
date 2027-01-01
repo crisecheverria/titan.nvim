@@ -9,6 +9,7 @@ pub mod export;
 pub mod host;
 pub mod inbox;
 pub mod notify;
+pub mod pace;
 pub mod panes;
 pub mod rex;
 pub mod spaces;

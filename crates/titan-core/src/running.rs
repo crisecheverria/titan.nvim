@@ -26,6 +26,7 @@
 //! (its MCP servers).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// A process, as the list needs it.
@@ -364,6 +365,50 @@ pub fn process_folder(pid: u32) -> Option<String> {
     os::folder(i32::try_from(pid).ok()?)
 }
 
+/// A process of this user's: whose child it is, where it works, and the
+/// program it runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Place {
+    pub pid: i32,
+    pub ppid: i32,
+    /// Seconds since 1970.
+    pub started: f64,
+    pub name: String,
+    pub folder: PathBuf,
+    pub program: PathBuf,
+}
+
+/// Every process of this user's, this one included. None when the list
+/// can't be trusted: one that runs couldn't be read, or this one isn't in
+/// it. Read None as "anything may be running".
+pub fn places() -> Option<Vec<Place>> {
+    // One that is just ending may still be listed and not be readable.
+    let places = (0..3).find_map(|_| {
+        os::places().or_else(|| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            None
+        })
+    })?;
+    places.iter().any(|p| p.pid == std::process::id() as i32).then_some(places)
+}
+
+/// The path of a file that is gone, without the links on the way to it: of
+/// what is left of its folders.
+#[cfg(any(target_os = "macos", test))]
+fn canonical_of_gone(path: &std::path::Path) -> PathBuf {
+    let left = path.ancestors().skip(1).find_map(|folder| Some((folder, folder.canonicalize().ok()?)));
+    match left {
+        Some((folder, canonical)) => canonical.join(path.strip_prefix(folder).unwrap_or(path)),
+        None => path.into(),
+    }
+}
+
+/// The names of the programs in a process group, its leader or not: the
+/// nvim `git commit` started is in git's.
+pub fn group_names(group: i32) -> Vec<String> {
+    if group > 0 { os::group_names(group) } else { Vec::new() }
+}
+
 fn same_time(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.001
 }
@@ -372,13 +417,22 @@ fn same_time(a: f64, b: f64) -> bool {
 mod os {
     use std::collections::{HashMap, HashSet};
 
-    use super::{CommandLines, Entry, Line, parse_line, tag};
+    use super::{CommandLines, Entry, Line, Place, parse_line, tag};
+
+    /// `sys/proc_info.h`'s, which libc leaves out.
+    const PROC_PGRP_ONLY: u32 = 2;
 
     fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
+        read_bsd_info(pid, false)
+    }
+
+    /// `ended`: one that has ended and whose parent hasn't asked yet, which
+    /// is found no other way.
+    fn read_bsd_info(pid: i32, ended: bool) -> Option<libc::proc_bsdinfo> {
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
         // SAFETY: the buffer is a proc_bsdinfo of the size given.
-        let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+        let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, ended.into(), (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
         (n == size && info.pbi_pid as i32 == pid).then_some(info)
     }
 
@@ -404,6 +458,21 @@ mod os {
         pids.truncate(got.max(0) as usize);
         pids.retain(|p| *p > 0);
         pids
+    }
+
+    pub fn group_names(group: i32) -> Vec<String> {
+        let mut pids = [0i32; 256];
+        // SAFETY: the buffer and its size.
+        let bytes = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group as u32, pids.as_mut_ptr().cast(), std::mem::size_of_val(&pids) as i32) };
+        let count = bytes.max(0) as usize / std::mem::size_of::<i32>();
+        pids[..count.min(pids.len())].iter().filter(|p| **p > 0).filter_map(|p| name(*p)).collect()
+    }
+
+    fn name(pid: i32) -> Option<String> {
+        let mut buffer = [0u8; 2 * libc::MAXCOMLEN + 1];
+        // SAFETY: the buffer and its size.
+        let n = unsafe { libc::proc_name(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        (n > 0).then(|| String::from_utf8_lossy(&buffer[..n as usize]).into_owned())
     }
 
     fn procargs(pid: i32, buffer: &mut Vec<u8>) -> Option<usize> {
@@ -509,19 +578,95 @@ mod os {
         let raw: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().take_while(|c| **c != 0).map(|c| *c as u8).collect();
         (!raw.is_empty()).then(|| String::from_utf8_lossy(&raw).into_owned())
     }
+
+    fn program(pid: i32) -> Option<String> {
+        let mut buffer = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the buffer and its size.
+        let n = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        if n > 0 {
+            return Some(String::from_utf8_lossy(&buffer[..n as usize]).into_owned());
+        }
+        let gone = std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT);
+        gone.then(|| started_from(pid)).flatten()
+    }
+
+    /// The file `pid` was started from, now deleted or replaced: Titan
+    /// itself after an update, whose titan-agentd carries on.
+    fn started_from(pid: i32) -> Option<String> {
+        let mut buffer = Vec::new();
+        let size = procargs(pid, &mut buffer)?;
+        // How many arguments there are, then the file.
+        let path: Vec<u8> = buffer[4..size].iter().copied().take_while(|c| *c != 0).collect();
+        let path = std::path::PathBuf::from(String::from_utf8_lossy(&path).into_owned());
+        // A relative one was from the folder it had then, which can't be told.
+        if !path.is_absolute() {
+            return None;
+        }
+        Some(super::canonical_of_gone(&path).to_string_lossy().into_owned())
+    }
+
+    /// Whether `pid`, which couldn't be read, may be a process of this
+    /// user's that runs. macOS refuses to say anything of another user's
+    /// (`login`'s too, though it can be signalled), and one that has ended
+    /// works nowhere.
+    fn may_be_ours(pid: i32) -> bool {
+        let ended = read_bsd_info(pid, true).map(|i| i.pbi_status == libc::SZOMB);
+        let refused = std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        // SAFETY: signal 0 only asks.
+        ended.map_or_else(|| !refused && unsafe { libc::kill(pid, 0) == 0 }, |ended| !ended)
+    }
+
+    /// Where each of this user's processes works; None when one that is
+    /// still running can't be read.
+    pub fn places() -> Option<Vec<Place>> {
+        // SAFETY: getuid can't fail.
+        let me = unsafe { libc::getuid() };
+        let mut places = Vec::new();
+        for pid in all_pids() {
+            let Some(info) = bsd_info(pid) else {
+                if may_be_ours(pid) {
+                    return None;
+                }
+                continue;
+            };
+            if info.pbi_uid != me || info.pbi_status == libc::SZOMB {
+                continue;
+            }
+            match (folder(pid), program(pid)) {
+                (Some(folder), Some(program)) => places.push(Place {
+                    pid,
+                    ppid: info.pbi_ppid as i32,
+                    started: started_of(&info),
+                    name: name(pid).unwrap_or_default(),
+                    folder: folder.into(),
+                    program: program.into(),
+                }),
+                _ if started(pid).is_some() => return None,
+                _ => {}
+            }
+        }
+        Some(places)
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod os {
     use std::collections::{HashMap, HashSet};
 
-    use super::{CommandLines, Entry};
+    use super::{CommandLines, Entry, Place};
 
+    pub fn places() -> Option<Vec<Place>> {
+        None
+    }
     pub fn started(_: i32) -> Option<f64> {
         None
     }
     pub fn snapshot(_: &str, _: &HashSet<String>, _: &CommandLines) -> Vec<Entry> {
         Vec::new()
+    }
+    /// The leader's alone.
+    pub fn group_names(group: i32) -> Vec<String> {
+        std::fs::read_to_string(format!("/proc/{group}/comm")).map(|n| n.trim().to_string()).into_iter().collect()
     }
     pub fn listening_ports(_: &[i32]) -> HashMap<i32, Vec<u16>> {
         HashMap::new()
@@ -648,5 +793,82 @@ mod tests {
         let retitled = entry(1, 0, "node", &["npm run dev", "", "PATH=/bin", "X=1"], None);
         assert_eq!(command(&retitled, Kind::Detached), "npm run dev");
         assert!(is_assignment("PATH=/bin") && !is_assignment("--port=3"));
+    }
+
+    /// Not a test: what `finds_a_program_whose_file_is_gone` starts a copy of.
+    #[test]
+    #[ignore]
+    fn waits_to_be_killed() {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+    }
+
+    /// titan-agentd after an update: its app was replaced and it runs on.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn finds_a_program_whose_file_is_gone() {
+        use std::io::BufRead;
+        let folder = std::env::temp_dir().join(format!("titan-gone-{}", std::process::id()));
+        let program = folder.join("Old.app/titan-agentd");
+        let work = folder.join("work");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let mut child = std::process::Command::new(&program)
+            .args(["--exact", "running::tests::waits_to_be_killed", "--ignored"])
+            .current_dir(&work)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Up before its file goes: macOS ends one that is still loading.
+        let mut said = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(said.any(|line| line.is_ok_and(|l| l.contains("running 1 test"))));
+        let place = |of: u32| places().and_then(|all| all.into_iter().find(|p| p.pid == of as i32));
+        let before = place(child.id());
+        std::fs::remove_dir_all(program.parent().unwrap()).unwrap();
+        let replaced = place(child.id());
+        std::fs::remove_dir(&work).unwrap();
+        let homeless = place(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(before.is_some());
+        assert_eq!(replaced, before, "told as before, the links on the way resolved");
+        assert!(homeless.is_some(), "its folder is gone too");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn finds_where_processes_work() {
+        let folder = std::env::temp_dir().canonicalize().unwrap().join(format!("titan-inside-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut child = std::process::Command::new("/bin/sleep").arg("30").current_dir(&folder).spawn().unwrap();
+        let places = places();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir(&folder);
+        let places = places.unwrap();
+        let of = |pid: u32| places.iter().find(|p| p.pid == pid as i32).unwrap();
+        let (sleep, me) = (of(child.id()), of(std::process::id()));
+        assert_eq!((sleep.ppid, &sleep.folder), (me.pid, &folder));
+        assert!(sleep.started >= me.started && me.started > 0.);
+        assert_eq!(me.program, std::env::current_exe().unwrap().canonicalize().unwrap());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn names_in_a_process_group() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        // Until exec, the child still has this test's name.
+        let started = std::time::Instant::now();
+        let mut names = group_names(child.id() as i32);
+        while names != ["sleep"] && started.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            names = group_names(child.id() as i32);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(names, ["sleep"]);
+        assert!(group_names(0).is_empty() && group_names(-1).is_empty());
     }
 }

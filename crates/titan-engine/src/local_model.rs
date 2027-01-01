@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::executable;
+pub use crate::graphics::Graphics;
 
 /// How long the server stays unused before it stops.
 pub const IDLE: Duration = Duration::from_secs(5 * 60);
@@ -111,16 +112,17 @@ pub const ALL: [&Known; 3] = [&SMALL, &MEDIUM, &LARGE];
 /// What everyone had before there were sizes.
 pub const DEFAULT: Known = SMALL;
 
-/// The Mac's memory and the free disk where models go.
+/// The Mac's memory, the free disk where models go, and what makes them quick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mac {
     pub memory: u64,
     pub free_disk: u64,
+    pub graphics: Graphics,
 }
 
 /// This Mac's.
 pub fn this_mac() -> Mac {
-    Mac { memory: memory(), free_disk: free_disk(&models_dir()) }
+    Mac { memory: memory(), free_disk: free_disk(&models_dir()), graphics: crate::graphics::here() }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -166,14 +168,17 @@ pub enum Fit {
 /// Room left after a download, so the Mac isn't left full.
 const SPARE_DISK: u64 = 5 * GB;
 
+/// Memory a computer may report less than it was sold with. A "16 GB" Mac
+/// has 16 GiB exactly; Linux leaves out what it and the graphics keep.
+const HELD_BACK: u64 = if crate::host::MAC { GB / 2 } else { GB * 3 / 2 };
+
 pub fn fit(known: &Known, mac: &Mac) -> Fit {
     fit_having(known, mac, downloaded(known))
 }
 
 /// As `fit`, with whether the model is downloaded already (no disk needed).
 fn fit_having(known: &Known, mac: &Mac, have: bool) -> Fit {
-    // A little under, as Macs report: a "16 GB" Mac has 16 GiB exactly.
-    if mac.memory + GB / 2 < known.memory {
+    if mac.memory + HELD_BACK < known.memory {
         return Fit::NeedsMemory(known.memory);
     }
     if !have && mac.free_disk < known.size + SPARE_DISK {
@@ -185,13 +190,22 @@ fn fit_having(known: &Known, mac: &Mac, have: bool) -> Fit {
 /// The model to suggest for `mac`: the biggest that fits, up to the
 /// medium one. In tries on a 36 GB Mac, the 9B gave the best summaries and
 /// loads in seconds; the 35B was as good, but took 23 s to load and holds
-/// ~19 GB: it's there for those who want it, not suggested.
+/// ~19 GB: it's there for those who want it, not suggested. Off a Mac the
+/// medium one is only suggested with a graphics card that holds it.
 pub fn recommended(mac: &Mac) -> &'static Known {
     recommended_by(mac, fit)
 }
 
 fn recommended_by(mac: &Mac, fit: impl Fn(&Known, &Mac) -> Fit) -> &'static Known {
-    [&MEDIUM, &SMALL].into_iter().find(|k| fit(k, mac) == Fit::Fits).unwrap_or(&SMALL)
+    [&MEDIUM, &SMALL].into_iter().find(|k| fit(k, mac) == Fit::Fits && answers_quickly(k, mac)).unwrap_or(&SMALL)
+}
+
+/// Room beside a model for the conversation.
+const WORKING: u64 = GB * 3 / 2;
+
+/// Whether `known` answers in seconds on `mac`, not minutes.
+pub fn answers_quickly(known: &Known, mac: &Mac) -> bool {
+    mac.graphics.runs(known.size + known.vision.size + WORKING)
 }
 
 /// What runs a request: a model file Benji runs with its own
@@ -265,7 +279,7 @@ impl Choice {
                 None => PathBuf::from(value),
             }));
         }
-        Err(format!("local-model is small, medium, large, big and a bigger model's id, a .gguf file, or a server on this Mac and its model, not \"{value}\""))
+        Err(crate::host::words(format!("local-model is small, medium, large, big and a bigger model's id, a .gguf file, or a server on this Mac and its model, not \"{value}\"")))
     }
 
     pub fn engine(&self) -> Engine {
@@ -349,11 +363,11 @@ fn server(value: &str) -> Result<Choice, String> {
     if model.is_empty() {
         return Err("local-model with a server needs the model after it: http://localhost:11434/v1 qwen3.5:9b".into());
     }
-    let rest = url.strip_prefix("http://").ok_or("local-model's server is http:// on this Mac (localhost or 127.0.0.1)")?;
+    let rest = url.strip_prefix("http://").ok_or_else(|| crate::host::words("local-model's server is http:// on this Mac (localhost or 127.0.0.1)"))?;
     let (host_port, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, String::new()));
     let (host, port) = host_port.rsplit_once(':').ok_or("local-model's server needs its port: http://localhost:11434/v1")?;
     if host != "localhost" && host != "127.0.0.1" {
-        return Err(format!("local-model's server must be on this Mac (localhost or 127.0.0.1), not {host}: what Benji sends it stays on this Mac"));
+        return Err(crate::host::words(format!("local-model's server must be on this Mac (localhost or 127.0.0.1), not {host}: what Benji sends it stays on this Mac")));
     }
     let port: u16 = port.parse().map_err(|_| format!("local-model's port isn't a number: {port}"))?;
     Ok(Choice::Server { url: url.to_string(), port, prefix: path.trim_end_matches('/').to_string(), model: model.to_string() })
@@ -422,9 +436,16 @@ pub fn download(known: &Known, cancel: &AtomicBool, progress: &dyn Fn(u64)) -> R
     Ok(done)
 }
 
+/// `file`'s SHA-256, by the system's own tool: a Mac's, or Linux's.
+fn sha256_of(file: &Path) -> Result<String, String> {
+    let (tool, args): (&str, &[&str]) = if crate::host::MAC { ("/usr/bin/shasum", &["-a", "256"]) } else { ("sha256sum", &[]) };
+    let out = Command::new(tool).args(args).arg(file).output().map_err(|e| format!("couldn't check it ({e})"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap_or_default().to_string())
+}
+
 /// One file into `models_dir` as `file`, from `url`: `size` bytes whose
 /// SHA-256 is `sha256`.
-fn fetch(file: &str, url: &str, size: u64, sha256: &str, cancel: &AtomicBool, progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
+pub(crate) fn fetch(file: &str, url: &str, size: u64, sha256: &str, cancel: &AtomicBool, progress: &dyn Fn(u64)) -> Result<PathBuf, String> {
     let dir = models_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't make {} ({e})", dir.display()))?;
     let done = dir.join(file);
@@ -461,9 +482,7 @@ fn fetch(file: &str, url: &str, size: u64, sha256: &str, cancel: &AtomicBool, pr
         }
     }
     progress(size);
-    let sum = Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(&part).output().map_err(|e| format!("couldn't check it ({e})"))?;
-    let sum = String::from_utf8_lossy(&sum.stdout);
-    if sum.split_whitespace().next() != Some(sha256) {
+    if sha256_of(&part)? != sha256 {
         let _ = std::fs::remove_file(&part);
         return Err("the file that came wasn't the right one; try again".into());
     }
@@ -482,6 +501,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        unpublish(&published_file(), self.port);
         // The server runs in its own process group with the watcher that
         // ends it when the app quits: stop both.
         unsafe { libc::kill(-(self.child.id() as i32), libc::SIGTERM) };
@@ -507,7 +527,7 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::NoModel(path) => write!(f, "the model file {} isn't there", path.display()),
-            Failure::NoServer => write!(f, "llama-server is missing from Benji; reinstall Benji"),
+            Failure::NoServer => write!(f, "{}", crate::host::on("llama-server is missing from Benji; reinstall Benji", "llama-server isn't installed; install llama.cpp")),
             Failure::Broken(why) => write!(f, "{why}"),
             Failure::TimedOut => write!(f, "it took too long"),
         }
@@ -518,6 +538,12 @@ impl std::fmt::Display for Failure {
 /// thinking, at most `limit` for the whole request. Blocks: run it off the
 /// main thread. Starts the server if it isn't running with this model.
 pub fn chat(engine: &Engine, system: &str, user: &str, limit: Duration) -> Result<String, Failure> {
+    chat_held(engine, system, user, None, limit)
+}
+
+/// `chat`, its answer held to the JSON `schema` when there is one (OpenAI's
+/// `response_format`; llama-server keeps to it, other servers may not).
+pub fn chat_held(engine: &Engine, system: &str, user: &str, schema: Option<&serde_json::Value>, limit: Duration) -> Result<String, Failure> {
     let started = Instant::now();
     let (port, path, model) = endpoint(engine)?;
     let mut body = serde_json::json!({
@@ -527,6 +553,9 @@ pub fn chat(engine: &Engine, system: &str, user: &str, limit: Duration) -> Resul
     });
     if let Some(model) = model {
         body["model"] = model.into();
+    }
+    if let Some(schema) = schema {
+        body["response_format"] = serde_json::json!({"type": "json_schema", "json_schema": {"name": "answer", "strict": true, "schema": schema}});
     }
     let left = limit.saturating_sub(started.elapsed()).max(Duration::from_secs(1));
     let (status, data) = post(port, &path, &body.to_string(), left)?;
@@ -670,6 +699,7 @@ pub(crate) fn endpoint(engine: &Engine) -> Result<(u16, String, Option<String>),
 
 /// Stops the servers now, if they run.
 pub fn stop() {
+    *EMBEDDER.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *QUICK.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *SERVER.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
@@ -701,6 +731,7 @@ fn serve(model: &Path) -> Result<u16, Failure> {
     let mut server = Server { child, port, model: model.to_path_buf(), vision, used: Instant::now() };
     wait_ready(&mut server)?;
     *slot = Some(server);
+    publish(&published_file(), port, None);
     drop(slot);
     reaper();
     Ok(port)
@@ -722,12 +753,8 @@ pub fn quick() -> Result<Engine, Failure> {
         return Ok(at(serve(&model)?));
     }
     let mut slot = QUICK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(server) = slot.as_mut() {
-        if matches!(server.child.try_wait(), Ok(None)) && server.model == model {
-            server.used = Instant::now();
-            return Ok(at(server.port));
-        }
-        *slot = None;
+    if let Some(port) = reuse(&mut slot, &model) {
+        return Ok(at(port));
     }
     let program = server_program().ok_or(Failure::NoServer)?;
     let port = free_port()?;
@@ -745,6 +772,44 @@ pub fn quick() -> Result<Engine, Failure> {
     Ok(at(port))
 }
 
+/// The port of `slot`'s server when it still runs `model`, marked used;
+/// else the slot is emptied.
+fn reuse(slot: &mut Option<Server>, model: &Path) -> Option<u16> {
+    let server = slot.as_mut()?;
+    if matches!(server.child.try_wait(), Ok(None)) && server.model == model {
+        server.used = Instant::now();
+        return Some(server.port);
+    }
+    *slot = None;
+    None
+}
+
+/// The embedding model (`embed.rs`) on a server of its own.
+static EMBEDDER: Mutex<Option<Server>> = Mutex::new(None);
+
+/// The port of a server making embeddings with `model`, started if needed.
+pub(crate) fn serve_embedder(model: &Path) -> Result<u16, Failure> {
+    if !model.is_file() {
+        return Err(Failure::NoModel(model.to_path_buf()));
+    }
+    let mut slot = EMBEDDER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(port) = reuse(&mut slot, model) {
+        return Ok(port);
+    }
+    let program = server_program().ok_or(Failure::NoServer)?;
+    let port = free_port()?;
+    let mut args: Vec<String> = ["--host", "127.0.0.1", "--port", &port.to_string(), "--ctx-size", "8192", "--n-gpu-layers", "99"].iter().map(|a| a.to_string()).collect();
+    args.extend(["--embedding", "--pooling", "last", "--ubatch-size", "8192", "--no-webui", "--model"].iter().map(|a| a.to_string()));
+    args.push(model.to_string_lossy().into_owned());
+    let child = start_with(&program, &args, &[])?;
+    let mut server = Server { child, port, model: model.to_path_buf(), vision: None, used: Instant::now() };
+    wait_ready(&mut server)?;
+    *slot = Some(server);
+    drop(slot);
+    reaper();
+    Ok(port)
+}
+
 /// The port of a server running a bigger model, started if needed: LAMQ,
 /// as `start` starts llama-server, ended with the app.
 fn serve_big(build: &crate::big_model::Build) -> Result<u16, Failure> {
@@ -756,13 +821,8 @@ fn serve_big(build: &crate::big_model::Build) -> Result<u16, Failure> {
         return Err(Failure::Broken("LookAtMyQuant isn't set up yet: Download & Use in Settings › Free Model".into()));
     }
     let mut slot = SERVER.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(server) = slot.as_mut() {
-        let alive = matches!(server.child.try_wait(), Ok(None));
-        if alive && server.model == dir {
-            server.used = Instant::now();
-            return Ok(server.port);
-        }
-        *slot = None;
+    if let Some(port) = reuse(&mut slot, &dir) {
+        return Ok(port);
     }
     let port = free_port()?;
     let args = crate::big_model::serve_args(build, port).ok_or_else(|| Failure::Broken(format!("Benji doesn't know how to start {}", build.label)))?;
@@ -771,6 +831,8 @@ fn serve_big(build: &crate::big_model::Build) -> Result<u16, Failure> {
     // A big model takes a while to load from disk the first time.
     wait_ready_for(&mut server, BIG_LOADING)?;
     *slot = Some(server);
+    let model = crate::big_model::catalog().family(&build.family).map(|f| f.model_id.clone());
+    publish(&published_file(), port, model);
     drop(slot);
     reaper();
     Ok(port)
@@ -780,10 +842,55 @@ fn serve_big(build: &crate::big_model::Build) -> Result<u16, Failure> {
 const BIG_LOADING: Duration = Duration::from_secs(300);
 
 /// `llama-server`: the one inside the app (next to its executable) when
-/// it ships one, else one installed on this Mac (Homebrew's llama.cpp).
+/// it ships one, else the installed Benji's (for benjid, which runs from
+/// Benji's folder), else one installed on this Mac (Homebrew's llama.cpp).
 pub fn server_program() -> Option<PathBuf> {
     let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("llama-server")));
-    executable::find("llama-server", beside.as_deref())
+    let app = |root: PathBuf| root.join("Benji.app/Contents/MacOS/llama-server");
+    let installed = [app(PathBuf::from("/Applications")), app(crate::paths::home_dir().join("Applications"))];
+    let found = beside.into_iter().chain(installed).find(|p| executable::is_executable(p));
+    executable::find("llama-server", found.as_deref())
+}
+
+/// Where the free model's server says its port while it runs, so benjid
+/// can use the one Benji already runs instead of starting another
+/// (`running`).
+fn published_file() -> PathBuf {
+    crate::paths::benji_dir().join("free-model-server.json")
+}
+
+/// `file` says the free model's server is on `port` (with the model name
+/// to send it, for a bigger model), run by this app.
+fn publish(file: &Path, port: u16, model: Option<String>) {
+    let said = serde_json::json!({"port": port, "pid": std::process::id(), "model": model});
+    let _ = std::fs::write(file, said.to_string());
+}
+
+/// The server on `port` stopped: `file` goes when it says that one.
+fn unpublish(file: &Path, port: u16) {
+    let said: Option<serde_json::Value> = std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok());
+    if said.is_some_and(|s| s["port"].as_u64() == Some(port as u64)) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The free model's server another app on this Mac runs now (Benji's, for
+/// benjid), when its app is still there and the server answers; on
+/// 127.0.0.1 only, so what's sent stays on this Mac.
+pub fn running() -> Option<Engine> {
+    published_at(&published_file())
+}
+
+fn published_at(file: &Path) -> Option<Engine> {
+    let said: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    let port = u16::try_from(said["port"].as_u64()?).ok()?;
+    let pid = i32::try_from(said["pid"].as_u64()?).ok()?;
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return None;
+    }
+    let Ok((200, _)) = get(port, "/health", Duration::from_secs(2)) else { return None };
+    let model = said["model"].as_str().unwrap_or("free").to_string();
+    Some(Engine::Server { port, prefix: "/v1".into(), model })
 }
 
 /// `llama-server` behind a shell that ends it when this app goes, in a
@@ -848,7 +955,7 @@ fn reaper() {
         std::thread::spawn(|| {
             loop {
                 std::thread::sleep(Duration::from_secs(20));
-                for server in [&SERVER, &QUICK] {
+                for server in [&SERVER, &QUICK, &EMBEDDER] {
                     let mut slot = server.lock().unwrap_or_else(|e| e.into_inner());
                     if slot.as_ref().is_some_and(|s| s.used.elapsed() >= IDLE) {
                         *slot = None;
@@ -923,6 +1030,55 @@ fn unchunk(mut body: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
+    /// A server on this Mac that answers `/health`, as llama-server does.
+    fn healthy() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_files_sha256_is_the_known_one() {
+        let file = std::env::temp_dir().join(format!("benji-sha-{}", std::process::id()));
+        std::fs::write(&file, "abc").unwrap();
+        let sum = sha256_of(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(sum.unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn another_apps_free_model_is_used_only_while_it_runs() {
+        let dir = std::env::temp_dir().join(format!("benji-published-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("free-model-server.json");
+        assert_eq!(published_at(&file), None, "nothing said");
+        let port = healthy();
+        publish(&file, port, Some("qwen4".into()));
+        assert_eq!(published_at(&file), Some(Engine::Server { port, prefix: "/v1".into(), model: "qwen4".into() }));
+        publish(&file, port, None);
+        assert!(matches!(published_at(&file), Some(Engine::Server { model, .. }) if model == "free"));
+        // Its app is gone.
+        std::fs::write(&file, serde_json::json!({"port": port, "pid": i32::MAX}).to_string()).unwrap();
+        assert_eq!(published_at(&file), None);
+        // Nothing answers on its port.
+        let closed = free_port().unwrap();
+        publish(&file, closed, None);
+        assert_eq!(published_at(&file), None);
+        // Another server's stop leaves it; its own takes it away.
+        unpublish(&file, port);
+        assert!(file.exists());
+        unpublish(&file, closed);
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_picture_goes_after_the_text() {
         assert_eq!(user_message("hi", &[]), serde_json::json!({"role": "user", "content": "hi"}));
@@ -950,7 +1106,7 @@ mod tests {
         );
         assert_eq!(Choice::parse("http://127.0.0.1:7464/v1/ auto").unwrap().engine(), Engine::Server { port: 7464, prefix: "/v1".into(), model: "auto".into() });
         // Only on this Mac, and with a model named.
-        assert!(Choice::parse("http://192.168.1.5:11434/v1 qwen").unwrap_err().contains("on this Mac"));
+        assert!(Choice::parse("http://192.168.1.5:11434/v1 qwen").unwrap_err().contains(&crate::host::words("on this Mac")));
         assert!(Choice::parse("https://api.example.com/v1 m").is_err());
         assert!(Choice::parse("http://localhost:11434/v1").unwrap_err().contains("model"));
         assert!(Choice::parse("huge").is_err());
@@ -962,15 +1118,36 @@ mod tests {
         let fit = |k: &Known, mac: &Mac| fit_having(k, mac, false);
         let recommended = |mac: &Mac| recommended_by(mac, fit);
         let plenty = 500 * GB;
-        assert_eq!(recommended(&Mac { memory: 8 * GB, free_disk: plenty }).id, "small");
-        assert_eq!(recommended(&Mac { memory: 16 * GB, free_disk: plenty }).id, "medium");
-        assert_eq!(recommended(&Mac { memory: 24 * GB, free_disk: plenty }).id, "medium");
-        assert_eq!(recommended(&Mac { memory: 36 * GB, free_disk: plenty }).id, "medium");
-        assert_eq!(fit(&LARGE, &Mac { memory: 36 * GB, free_disk: plenty }), Fit::Fits);
-        assert_eq!(fit(&LARGE, &Mac { memory: 24 * GB, free_disk: plenty }), Fit::NeedsMemory(32 * GB));
+        assert_eq!(recommended(&Mac { memory: 8 * GB, free_disk: plenty, graphics: Graphics::Shared }).id, "small");
+        assert_eq!(recommended(&Mac { memory: 16 * GB, free_disk: plenty, graphics: Graphics::Shared }).id, "medium");
+        assert_eq!(recommended(&Mac { memory: 24 * GB, free_disk: plenty, graphics: Graphics::Shared }).id, "medium");
+        assert_eq!(recommended(&Mac { memory: 36 * GB, free_disk: plenty, graphics: Graphics::Shared }).id, "medium");
+        assert_eq!(fit(&LARGE, &Mac { memory: 36 * GB, free_disk: plenty, graphics: Graphics::Shared }), Fit::Fits);
+        assert_eq!(fit(&LARGE, &Mac { memory: 24 * GB, free_disk: plenty, graphics: Graphics::Shared }), Fit::NeedsMemory(32 * GB));
         // Not enough disk for the download: smaller then.
-        assert_eq!(fit(&LARGE, &Mac { memory: 64 * GB, free_disk: 10 * GB }), Fit::NeedsDisk(LARGE.size + SPARE_DISK));
-        assert_eq!(recommended(&Mac { memory: 64 * GB, free_disk: 8 * GB }).id, "small");
+        assert_eq!(fit(&LARGE, &Mac { memory: 64 * GB, free_disk: 10 * GB, graphics: Graphics::Shared }), Fit::NeedsDisk(LARGE.size + SPARE_DISK));
+        assert_eq!(recommended(&Mac { memory: 64 * GB, free_disk: 8 * GB, graphics: Graphics::Shared }).id, "small");
+    }
+
+    #[test]
+    fn off_a_mac_the_medium_one_needs_a_graphics_card() {
+        let fit = |k: &Known, m: &Mac| fit_having(k, m, false);
+        let with = |graphics| Mac { memory: 32 * GB, free_disk: 500 * GB, graphics };
+        let recommended = |graphics| recommended_by(&with(graphics), fit).id;
+        assert_eq!(recommended(Graphics::None), "small");
+        assert_eq!(recommended(Graphics::Unused), "small");
+        assert_eq!(recommended(Graphics::Card(6 * GB)), "small");
+        // An 8 GB card reports a little less.
+        assert_eq!(recommended(Graphics::Card(8188 << 20)), "medium");
+        assert!(!answers_quickly(&SMALL, &with(Graphics::None)) && answers_quickly(&SMALL, &with(Graphics::Card(6 * GB))));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn sixteen_gb_of_memory_counts_as_sixteen_on_linux() {
+        let sold_as_16 = Mac { memory: 16_235_260 << 10, free_disk: 500 * GB, graphics: Graphics::Card(12 * GB) };
+        assert_eq!(fit_having(&MEDIUM, &sold_as_16, false), Fit::Fits);
+        assert_eq!(fit_having(&MEDIUM, &Mac { memory: 12 * GB, ..sold_as_16 }, false), Fit::NeedsMemory(16 * GB));
     }
 
     #[test]

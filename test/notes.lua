@@ -60,6 +60,25 @@ vim.api.nvim_buf_set_lines(buf, plan, plan, false, { "- [ ] a step" })
 vim.cmd("silent write")
 check(#sent == 2, "a change outside Steer sends nothing")
 
+-- Steering saved while the session isn't running waits for it, also when
+-- the note is read again meanwhile (the session writes its log there).
+local function rewrite(add)
+  local on_disk = vim.fn.readfile(path)
+  vim.list_extend(on_disk, add)
+  vim.fn.writefile(on_disk, path)
+  vim.cmd("silent edit!")
+end
+sp.agent = nil
+steer({ "Use Postgres." })
+check(#sent == 2, "with no session running, saving sends nothing yet")
+rewrite({ "- started" })
+sp.agent = "a1"
+vim.cmd("silent write")
+check(vim.inspect(sent[3]):find("## Steer):\\n\\nUse Postgres.\\n\\nKeep", 1, true) ~= nil, "it goes at the next save once one runs, though the note was read again")
+rewrite({ "- more" })
+vim.cmd("silent write")
+check(#sent == 3, "and only once")
+
 -- One tab page for all (neorex, or space_tabs = false): the note hides when
 -- another session shows, and comes back with its Space's.
 titan.config.space_tabs = false

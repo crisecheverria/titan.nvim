@@ -17,3 +17,8 @@ libc = "0.2"
 base64 = "0.22"
 # Markdown to HTML, for document_create (`document_tool.rs`).
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+
+# The person's mail server, securely, where there's no Mail app (`mailbox.rs`).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"

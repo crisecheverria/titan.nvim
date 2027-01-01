@@ -165,7 +165,7 @@ impl std::fmt::Display for Failure {
             Failure::TooLong(n) => write!(f, "That's {n} characters; select at most {MAX_CHARS}."),
             Failure::NoClaude => write!(f, "Claude Code isn't installed, or Benji can't find it."),
             Failure::Claude(why) => write!(f, "Claude couldn't fix it: {why}"),
-            Failure::Local(why) => write!(f, "The model on this Mac couldn't fix it: {why}."),
+            Failure::Local(why) => write!(f, "The model on {} couldn't fix it: {why}.", crate::host::words("this Mac")),
             Failure::TimedOut => write!(f, "It took too long; nothing was changed."),
             Failure::Unreadable => write!(f, "The answer couldn't be read; nothing was changed."),
         }

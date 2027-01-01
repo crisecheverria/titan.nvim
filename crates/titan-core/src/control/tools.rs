@@ -46,6 +46,9 @@ pub struct Offer {
     pub reminders: bool,
     /// `--documents`: the document_* tools, which the helper answers.
     pub documents: bool,
+    /// `--memory`: Benji's memory_* tools, which the helper answers, for a
+    /// Claude chat the person shares Benji's memory with.
+    pub memory: bool,
 }
 
 impl Offer {
@@ -63,24 +66,16 @@ impl Offer {
         if let Some(control) = &self.control {
             args.extend(["--control".into(), control.clone()]);
         }
-        if !self.session_tools {
-            args.push("--no-session-tools".into());
-        }
-        if self.workers {
-            args.push("--workers".into());
-        }
-        if self.standalone {
-            args.push("--standalone".into());
-        }
-        if self.lean {
-            args.push("--lean".into());
-        }
-        if self.reminders {
-            args.push("--reminders".into());
-        }
-        if self.documents {
-            args.push("--documents".into());
-        }
+        let flags = [
+            (!self.session_tools, "--no-session-tools"),
+            (self.workers, "--workers"),
+            (self.standalone, "--standalone"),
+            (self.lean, "--lean"),
+            (self.reminders, "--reminders"),
+            (self.documents, "--documents"),
+            (self.memory, "--memory"),
+        ];
+        args.extend(flags.into_iter().filter(|(on, _)| *on).map(|(_, flag)| flag.to_string()));
         args
     }
 
@@ -98,6 +93,7 @@ impl Offer {
             lean: has("--lean"),
             reminders: has("--reminders"),
             documents: has("--documents"),
+            memory: has("--memory"),
         };
         (value("--agent").unwrap_or_default(), value("--socket").unwrap_or_default(), offer)
     }

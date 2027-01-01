@@ -220,6 +220,33 @@ fn is_message(event: &Value, role: &str, sidechain: bool) -> bool {
         && event["message"].is_object()
 }
 
+/// Claude Code's notice that a background task ended, in either form a
+/// transcript has it: a message, or, taken into a running turn, an
+/// attachment.
+fn task_notice(event: &Value) -> Option<String> {
+    let attachment = &event["attachment"];
+    let text = match event["type"].as_str()? {
+        "user" => feed::flatten(&event["message"]["content"]),
+        "attachment" if attachment["type"] == "queued_command" && attachment["commandMode"] == "task-notification" => feed::flatten(&attachment["prompt"]),
+        _ => return None,
+    };
+    feed::is_task_notice(&text).then_some(text)
+}
+
+/// Shows what is in a transcript beside its messages: a compaction, a
+/// background task's end. False when `event` is neither.
+fn replay_aside(event: &Value, items: &mut Vec<FeedItem>) -> bool {
+    if event["subtype"] == "compact_boundary" {
+        items.push(FeedItem::notice(feed::compact_notice(&event["compactMetadata"])));
+        return true;
+    }
+    let notice = task_notice(event);
+    if let Some(notice) = &notice {
+        feed::end_task(items, notice);
+    }
+    notice.is_some()
+}
+
 fn replay_lines(data: &[u8], limit: usize, window: Window) -> Vec<FeedItem> {
     let Window { through, before, sidechain } = window;
     let mut items = Vec::new();
@@ -230,8 +257,7 @@ fn replay_lines(data: &[u8], limit: usize, window: Window) -> Vec<FeedItem> {
         {
             break;
         }
-        if event["subtype"] == "compact_boundary" {
-            items.push(FeedItem::notice(feed::compact_notice(&event["compactMetadata"])));
+        if replay_aside(&event, &mut items) {
             continue;
         }
         let role = event["type"].as_str().unwrap_or("");
@@ -287,6 +313,35 @@ pub fn prompt_history(project: &Path, home: &ClaudeHome) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_background_agents_end_is_replayed() {
+        let notice = |status: &str| format!("<task-notification>\n<tool-use-id>a1</tool-use-id>\n<status>{status}</status>\n<summary>It {status}</summary>\n</task-notification>");
+        let launch = [
+            serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a1", "name": "Agent", "input": {"prompt": "look"}}]}}),
+            serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a1", "content": [{"type": "text", "text": "Async agent launched successfully."}]}]}}),
+        ];
+        let ends = [
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": notice("completed")}}),
+            serde_json::json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "task-notification", "prompt": notice("completed")}}),
+        ];
+        let replayed = |lines: &[&Value]| {
+            let data = lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n");
+            let mut items = replay_lines(data.as_bytes(), 400, Window { through: None, before: None, sidechain: false });
+            feed::adopt_answers(&mut items, 0);
+            items
+        };
+        let agent = |items: &[FeedItem]| crate::board::subagents(items).remove(0);
+        assert_eq!(agent(&replayed(&[&launch[0], &launch[1]])).answer, None);
+        for end in &ends {
+            let items = replayed(&[&launch[0], &launch[1], end]);
+            assert_eq!(items.len(), 3, "no line of its own: {items:?}");
+            assert_eq!(agent(&items).answer.as_deref(), Some("It completed"));
+        }
+        // Any other attachment is nothing here.
+        let other = serde_json::json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": notice("completed")}});
+        assert_eq!(replayed(&[&launch[0], &launch[1], &other, &serde_json::json!({"type": "attachment"})]).len(), 2);
+    }
 
     #[test]
     fn a_conversation_carried_to_another_home() {

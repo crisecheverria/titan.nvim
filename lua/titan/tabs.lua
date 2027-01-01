@@ -23,7 +23,8 @@ local function space_by(id)
   end
 end
 
-local function tabs_on()
+-- Whether Spaces have tab pages of their own.
+function T.on()
   return Config.values.space_tabs ~= false and not Config.neorex()
 end
 
@@ -70,6 +71,25 @@ function T.tab_of(id)
   end
 end
 
+-- The tab page deleted Space `sp` leaves: the one marked with it, else
+-- (after :restart, which forgets the marks) an unmarked one in its
+-- worktree showing its session. A tab page of yours with its session in a
+-- split is in a folder of its own, and isn't it.
+function T.left_by(sp)
+  local marked = marked_tab(sp.id)
+  if marked then
+    return marked
+  end
+  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    local fwin, pwin = session_wins(tab, sp)
+    local dir = vim.fn.getcwd(-1, vim.api.nvim_tabpage_get_number(tab))
+    local in_worktree = dir == sp.checkout or dir == sp.real
+    if in_worktree and (fwin or pwin) and not vim.t[tab].titan_space then
+      return tab
+    end
+  end
+end
+
 -- The tab page in view becomes Space `sp`'s, in folder `dir` when there is one.
 local function mark(sp, dir)
   vim.t.titan_space = sp.id
@@ -90,12 +110,12 @@ end
 -- :split Titan ...), and it opens there; `how.tab`: that place is a tab
 -- page, which becomes the Space's when it has none.
 function T.show(sp, session, cwd, how)
-  if (how and how.here) or not tabs_on() then
+  if (how and how.here) or not T.on() then
     -- Asked before the session opens here: once it shows, this tab would
     -- look like the Space's tab already, and get no :tcd.
     local made, had = vim.api.nvim_get_current_tabpage(), marked_tab(sp.id)
     Sessions.open(session, cwd, how and how.here and { here = true } or nil)
-    if how and how.tab and tabs_on() and vim.api.nvim_get_current_tabpage() == made and not had then
+    if how and how.tab and T.on() and vim.api.nvim_get_current_tabpage() == made and not had then
       mark(sp, sp.checkout or cwd)
     end
     return Strip.refresh()
@@ -121,7 +141,7 @@ end
 function T.open(id, how)
   asked = asked + 1
   local mine = asked
-  local tab = not how and tabs_on() and T.tab_of(id)
+  local tab = not how and T.on() and T.tab_of(id)
   if tab then
     local fwin, pwin = session_wins(tab, space_by(id))
     if fwin or pwin then
@@ -140,7 +160,7 @@ end
 
 -- Goes to Space `id`'s tab page, when it has one; whether it did.
 function T.to_tab(id)
-  local tab = tabs_on() and T.tab_of(id)
+  local tab = T.on() and T.tab_of(id)
   if not tab then
     return false
   end

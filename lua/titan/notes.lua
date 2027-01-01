@@ -12,7 +12,8 @@ local Strip = require("titan.strip")
 local N = {}
 
 local STEER = "## Steer"
-local notes = {} -- a note's path -> { id = Space id, sent = Steer lines sent, mtime = when we last wrote it }
+local notes = {} -- a note's path -> { id = Space id, sent = Steer lines sent,
+-- unsent = Steer lines saved with no session running, mtime = when we last wrote it }
 
 local function settings()
   local s = Config.values.space_notes
@@ -164,13 +165,15 @@ function N.send(path, lines)
   local now = N.steer(lines)
   local new = N.added(note.sent, now)
   if #new == 0 then
+    note.unsent = nil
     return
   end
   local sp = space_by(note.id)
   if not sp or not sp.agent then
+    note.unsent = new
     return vim.notify("Titan: the Space's session isn't running; the steering goes when you save after it runs", vim.log.levels.WARN)
   end
-  note.sent = now
+  note.sent, note.unsent = now, nil
   Client:request({ op = "queue", session = sp.agent, text = N.message(path, new) })
   vim.notify(("Titan: %d steering line%s sent to %s"):format(#new, #new == 1 and "" or "s", sp.name or sp.id))
 end
@@ -235,7 +238,8 @@ local function attach(path, id)
     group = group,
     buffer = buf,
     callback = function()
-      note.sent = N.steer(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+      -- What is there now isn't news, but for what still waits to go.
+      note.sent = N.added(note.unsent or {}, N.steer(vim.api.nvim_buf_get_lines(buf, 0, -1, false)))
     end,
   })
   vim.api.nvim_create_autocmd("BufEnter", {
