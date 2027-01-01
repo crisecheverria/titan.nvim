@@ -392,8 +392,9 @@ impl RemoteAccess {
                 request.action
             ));
         }
-        // Granting is the person's, from Titan itself: no caller does it.
-        if ["toggle_agent_use", "toggle_agent_read", "show_remote_log"].contains(&action.as_str()) {
+        // Granting is the person's, from Titan itself: no caller does it. Nor
+        // does one open the microphone.
+        if ["toggle_agent_use", "toggle_agent_read", "show_remote_log", "dictate"].contains(&action.as_str()) {
             return Decision::Refuse(format!("{action} is the user's own, from Titan's palette or keys; nothing can run it through titan do"));
         }
         // A Space's agent runs without prompts in its sandbox, and its token
@@ -564,6 +565,7 @@ mod tests {
         assert!(matches!(access.decision(&req("new_space", None), &me, None, RemoteControlMode::All), Decision::Refuse(_)));
         let person = Caller::person("shell");
         assert!(matches!(access.decision(&req("toggle_agent_use", None), &person, None, R), Decision::Refuse(_)));
+        assert!(matches!(access.decision(&req("dictate", None), &person, None, RemoteControlMode::All), Decision::Refuse(_)));
 
         // A pane it opened: reading is fine, the first text waits for the person.
         access.opened("s3", &me);

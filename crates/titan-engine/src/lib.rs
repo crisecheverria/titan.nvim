@@ -10,6 +10,8 @@ pub mod feed;
 pub mod fix_english;
 pub mod hooks;
 pub mod home;
+pub mod graphics;
+pub mod host;
 pub mod keep_awake;
 pub mod local_model;
 pub mod paths;

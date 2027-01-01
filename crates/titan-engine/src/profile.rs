@@ -140,9 +140,23 @@ pub fn needs_full(text: &str) -> bool {
         return true;
     }
     let lower = text.to_lowercase();
+    names_any(&lower, MCP_SERVICES) || lower.contains("figma.com/") || lower.contains("atlassian.net/")
+}
+
+/// The person's mail in plain words, which the account's Gmail reaches.
+const MAIL_WORDS: &[&str] = &["mail", "mails", "email", "emails", "e mail", "e mails", "inbox"];
+
+/// As `needs_full`, for a chat with Benji: there "my email" is the
+/// person's mail, where in a pane of code it's more often a form's field.
+pub fn needs_full_for_benji(text: &str) -> bool {
+    needs_full(text) || names_any(&text.to_lowercase(), MAIL_WORDS)
+}
+
+/// Whether `lower` has one of `names` as words of its own.
+fn names_any(lower: &str, names: &[&str]) -> bool {
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let joined = format!(" {} ", words.join(" "));
-    MCP_SERVICES.iter().any(|s| joined.contains(&format!(" {s} "))) || lower.contains("figma.com/") || lower.contains("atlassian.net/")
+    names.iter().any(|s| joined.contains(&format!(" {s} ")))
 }
 
 /// A key like `ABC-190`.
@@ -194,5 +208,15 @@ mod tests {
         assert!(!needs_full("make the slackline shorter"), "a word, not part of one");
         assert!(!needs_full("encode as UTF-8"));
         assert_eq!(full_tools_tool()["name"], FULL_TOOLS_TOOL);
+    }
+
+    #[test]
+    fn plain_mail_needs_full_with_benji_only() {
+        for asked in ["any new email?", "Check my mail", "what's in my inbox", "read my e-mails", "check my Gmail"] {
+            assert!(needs_full_for_benji(asked), "{asked}");
+        }
+        assert!(!needs_full("validate the email field"), "a pane of code stays lean");
+        assert!(!needs_full_for_benji("rename the mailbox struct"));
+        assert!(!needs_full_for_benji("what time is it in Lisbon?"));
     }
 }

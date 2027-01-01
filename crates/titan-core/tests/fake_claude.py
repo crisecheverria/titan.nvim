@@ -21,6 +21,13 @@
 # $FAKE_MCP_DIR/LABEL.json and, as text, into the tool result. TOOL as
 # SERVER/TOOL calls another server the config names (e.g. browse/navigate).
 # "sh LABEL CMD" runs CMD as the Bash tool would, into $FAKE_MCP_DIR/LABEL.txt.
+# "stream PATH [MS] [FIRST]" streams the text in PATH as a reply: its first
+# FIRST characters at once, then uneven lumps, up to MS (60) apart, then the
+# complete message.
+# "background agent NAME" starts an agent in the background and ends the turn
+# at once, "background workflow" a workflow of two phases; "background again
+# NAME" tells an agent that ended to go on, and "background end NAME [STATUS]"
+# (NAME "workflow" for it) tells of its end, as Claude Code does. Its files go beside a transcript under $CLAUDE_CONFIG_DIR.
 # "ask {json}" asks the person with AskUserQuestion ({json} is its input),
 # and the turn ends saying what was answered, or that it was refused.
 import base64
@@ -238,6 +245,130 @@ def sh_turn(text):
     send({"type": "result", "subtype": "success", "total_cost_usd": 0})
 
 
+def stream_turn(text):
+    words = text.split()
+    reply = open(words[1], encoding="utf-8").read()
+    longest = float(words[2] if len(words) > 2 else 60) / 1000
+    lumps = [(40, 1), (3, 0.2), (90, 0.8), (1, 0), (160, 1), (17, 0.5)]
+    first = int(words[3]) if len(words) > 3 else 0
+    at = step = 0
+    while at < len(reply):
+        size, pause = (first, 1) if at < first else lumps[step % len(lumps)]
+        send({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
+                                                "delta": {"type": "text_delta", "text": reply[at:at + size]}}})
+        at += size
+        step += 1
+        time.sleep(pause * longest)
+    send({"type": "assistant", "uuid": "msg-%d" % time.time_ns(),
+          "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}})
+    send({"type": "result", "subtype": "success", "total_cost_usd": 0})
+
+
+background = []  # task ids still running
+
+
+def beside(*parts):
+    # A file of this conversation's folder, its own folder made.
+    if not os.path.exists(transcript_path(session)):
+        write_rows(session, [{"type": "user", "uuid": "u-bg", "sessionId": session,
+                              "message": {"role": "user", "content": "in the background"}}])
+    path = os.path.join(transcript_path(session)[:-len(".jsonl")], *parts)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return path
+
+
+def write_json(value, *parts):
+    with open(beside(*parts), "w") as f:
+        f.write(json.dumps(value) + "\n")
+
+
+def write_agent(folder, agent, meta, command):
+    write_json(meta, *folder, "agent-%s.meta.json" % agent)
+    write_json({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}, *folder, "agent-%s.jsonl" % agent)
+
+
+def tell_background():
+    send({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": t} for t in background]})
+
+
+def launch(task, name, given, words):
+    use = "tu-" + task
+    said([{"type": "tool_use", "id": use, "name": name, "input": given}])
+    background.append(task)
+    tell_background()
+    said([{"type": "tool_result", "tool_use_id": use, "content": [{"type": "text", "text": words}]}], role="user")
+
+
+def agent_meta(name, finished):
+    return {"agentType": "general-purpose", "description": "Look at " + name, "toolUseId": "tu-bg-" + name,
+            "spawnDepth": 1, "model": "opus", **({"finished": True} if finished else {})}
+
+
+def start_agent(name):
+    write_agent(["subagents"], "bg-" + name, agent_meta(name, False), "cargo test " + name)
+    launch("bg-" + name, "Agent", {"description": "Look at " + name, "prompt": "Look.", "run_in_background": True},
+           "Async agent launched successfully. (internal)\nagentId: bg-%s (internal ID)" % name)
+
+
+RUN = "wf_fake-1"
+STEPS = ["subagents", "workflows", RUN]
+
+
+def start_workflow():
+    with open(beside("workflows", "scripts", "code-change-%s.js" % RUN), "w") as f:
+        f.write("export const meta = { name: 'code-change', phases: [{ title: 'Plan' }, { title: 'Implement' }, { title: 'QA' }] }\n")
+    with open(beside(*STEPS, "journal.jsonl"), "w") as f:
+        for row in ({"type": "started", "agentId": "w1", "label": "plan it", "phase": "Plan"},
+                    {"type": "result", "agentId": "w1", "result": {"summary": "Plan only."}},
+                    {"type": "started", "agentId": "w2", "label": "build it", "phase": "Implement"}):
+            f.write(json.dumps(row) + "\n")
+    write_agent(STEPS, "w1", {"model": "fable", "workflowPhase": "Plan"}, "ls")
+    write_agent(STEPS, "w2", {"model": "opus", "workflowPhase": "Implement"}, "cargo build")
+    launch("bg-workflow", "Workflow", {"name": "code-change"},
+           "Workflow launched in background. Task ID: bg-workflow\nTranscript dir: %s\n" % beside(*STEPS))
+
+
+asked = {}  # agent told to go on -> the call that told it
+
+
+def agent_again(name):
+    asked[name] = "tu-again-" + name
+    said([{"type": "tool_use", "id": asked[name], "name": "SendMessage", "input": {"to": "bg-" + name, "message": "Go on."}}])
+    said([{"type": "tool_result", "tool_use_id": asked[name], "content": [{"type": "text", "text": "Resumed."}]}], role="user")
+    background.append("bg-" + name)
+    tell_background()
+
+
+def end_background(name, status):
+    if name == "workflow":
+        write_json({"workflowName": "code-change", "status": status, "startTime": 1000, "durationMs": 54000, "totalTokens": 80960,
+                    "phases": [{"title": "Plan"}, {"title": "Implement"}, {"title": "QA"}], "result": "Shipped."}, "workflows", RUN + ".json")
+        with open(beside(*STEPS, "journal.jsonl"), "a") as f:
+            f.write(json.dumps({"type": "result", "agentId": "w2", "result": "Built."}) + "\n")
+    else:
+        write_json(agent_meta(name, True), "subagents", "agent-bg-%s.meta.json" % name)
+    background.remove("bg-" + name)
+    # As Claude Code 2.1.358 streams it; its transcript has it as a message.
+    send({"type": "system", "subtype": "task_notification", "task_id": "bg-" + name, "tool_use_id": asked.get(name, "tu-bg-" + name),
+          "status": status, "summary": "Found all of %s." % name, "summary_is_report": True})
+    tell_background()
+
+
+def background_turn(text):
+    _, what, name, status = (text.split() + ["completed", "completed"])[:4]
+    if what == "agent":
+        start_agent(name)
+    elif what == "again":
+        agent_again(name)
+    elif what == "workflow":
+        start_workflow()
+    else:
+        end_background(name, status)
+    said([{"type": "text", "text": "It goes on by itself." if what != "end" else "It is over."}])
+    send({"type": "result", "subtype": "success", "total_cost_usd": 0})
+
+
 def picture_turn(text):
     # "picture PATH": reads the PNG at PATH as Claude's Read does an image,
     # and hands it back as a picture in the tool result.
@@ -250,6 +381,12 @@ def picture_turn(text):
         {"type": "tool_result", "tool_use_id": use, "content": [
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]}]}})
     send({"type": "result", "subtype": "success", "total_cost_usd": 0})
+
+
+# What a message starting so runs, a turn of its own.
+TURNS = (("mcp ", mcp_turn), ("picture ", picture_turn), ("sh ", sh_turn), ("stream ", stream_turn),
+         ("background agent ", background_turn), ("background workflow", background_turn), ("background again ", background_turn),
+         ("background end ", background_turn))
 
 
 def on_message(e):
@@ -318,18 +455,11 @@ def on_message(e):
         return
     if text == "exit now":
         sys.exit(3)
-    if text.startswith("mcp ") and running is None:
-        send(dict(e, isReplay=True))
-        mcp_turn(text)
-        return
-    if text.startswith("picture ") and running is None:
-        send(dict(e, isReplay=True))
-        picture_turn(text)
-        return
-    if text.startswith("sh ") and running is None:
-        send(dict(e, isReplay=True))
-        sh_turn(text)
-        return
+    for start, turn in TURNS:
+        if text.startswith(start) and running is None:
+            send(dict(e, isReplay=True))
+            turn(text)
+            return
     if text.startswith("ask {") and running is None:
         send(dict(e, isReplay=True))
         asking.append("ask-%d" % time.time_ns())

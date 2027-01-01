@@ -139,7 +139,9 @@ function C.connect(tries)
           end)
         elseif not tries and Config.values.cmd then
           -- Not running: start it, and try again once it listens.
-          local ok = pcall(vim.system, Config.values.cmd, { detach = true })
+          -- No pipes to this Neovim: titand outlives it, and would end
+          -- at its next message, written to a closed one.
+          local ok = pcall(vim.system, Config.values.cmd, { detach = true, stdout = false, stderr = false })
           if not ok then
             C.restarting = false
             return vim.notify("Titan: couldn't start " .. table.concat(Config.values.cmd, " "), vim.log.levels.ERROR)

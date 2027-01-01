@@ -1180,13 +1180,18 @@ if not flood then
   check(asked and #asked == 3 and asked[2].label:find("worktree", 1, true) ~= nil, "asking whether its worktree goes too: " .. vim.inspect(asked))
   check(vim.fn.isdirectory(tab_dir) == 1, "its worktree kept")
   check(vim.iter(C.sessions):any(function(s) return s.key == agent end), "and its session")
-  -- The Space's tab goes, so the checks after count one tab page.
-  for _, t in ipairs(vim.api.nvim_list_tabpages()) do
-    if vim.t[t].titan_space == space_id and #vim.api.nvim_list_tabpages() > 1 then
-      vim.cmd(vim.api.nvim_tabpage_get_number(t) .. "tabclose!")
-    end
-  end
-  check(#vim.api.nvim_list_tabpages() == 1, "one tab page again")
+  check(wait(5000, function() return #vim.api.nvim_list_tabpages() == 1 end), "and the Space's tab page goes")
+  -- Another, deleted with its worktree: its feed goes too.
+  answers = { "Light mode", "add a light theme", project }
+  titan.new_space()
+  check(wait(10000, function() return #C.spaces == 1 and C.spaces[1].agent and C.feeds[C.spaces[1].agent] ~= nil end), "a second Space")
+  local light = C.spaces[1]
+  check(#vim.api.nvim_list_tabpages() == 2 and vim.fn.isdirectory(light.checkout) == 1, "in its own tab page and worktree")
+  titan.config.ask = function(_, choices, done) done(choices[2]) end
+  vim.cmd("Titan space delete")
+  check(wait(5000, function() return #vim.api.nvim_list_tabpages() == 1 end), "deleted with its worktree: its tab page goes")
+  check(vim.fn.isdirectory(light.checkout) == 0 and C.feeds[light.agent] == nil, "and its worktree and feed")
+  check(wait(5000, function() return not vim.iter(C.sessions):any(function(s) return s.key == light.agent end) end), "and its session")
 end
 
 -- :Titan restart: titand ends and is started again, the sessions and the

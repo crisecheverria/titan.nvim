@@ -132,8 +132,9 @@ fn turns_go_on_with_the_app_closed_and_the_next_app_picks_them_up() {
 
     let mut b = rig.app("turns", 300);
     b.session.reattach(id);
+    assert!(b.session.catching_up(), "what comes first was said before");
     assert!(
-        b.until(10., |s| idle(s) && s.items.iter().filter(|i| matches!(i.kind, ItemKind::Assistant(_))).count() >= 3),
+        b.until(10., |s| idle(s) && !s.catching_up() && s.items.iter().filter(|i| matches!(i.kind, ItemKind::Assistant(_))).count() >= 3),
         "replies: {} queued: {}",
         b.replies(),
         b.session.queued.len()

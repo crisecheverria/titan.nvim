@@ -212,9 +212,19 @@ pub struct Settings {
     /// repository: what its new worktrees bring in, as its own
     /// `.worktreeinclude` would say (Swift Titan's key).
     pub worktree_includes: Vec<(std::path::PathBuf, Vec<String>)>,
+    /// `space-notes`: the folder of the Spaces' notes (`space_notes.rs`);
+    /// none (unset, or `off`): Spaces have no notes.
+    pub space_notes: Option<PathBuf>,
+    /// `space-notes-group = ~/work: work`, one line per group: the notes of
+    /// the projects in that folder go under that name; the first that holds
+    /// a project wins, else `other`.
+    pub space_note_groups: Vec<(PathBuf, String)>,
     /// `recipe` names, for `titan do recipe` (recipes themselves are not
     /// in the GPUI port yet).
     pub recipes: Vec<String>,
+    /// `clean-up-after`: days without use after which a Space's build output
+    /// is cleared by itself; 0 or `off`: never.
+    pub clean_up_after: u16,
     /// `keep-awake`: hold off idle sleep while Claude works (agentd holds
     /// it for the sessions it keeps, Titan open or not).
     pub keep_awake: bool,
@@ -238,6 +248,14 @@ pub struct Settings {
     /// `assistant-sound`: Benji's click when it attaches to a window; on
     /// unless `off`.
     pub assistant_sound: bool,
+    /// `gadget`: Benji listens on the local network for its gadget on the
+    /// desk (`docs/benji-gadget.md`); off unless `on`.
+    pub gadget: bool,
+    /// `gadget-port`: where it listens; 8765 unless set.
+    pub gadget_port: u16,
+    /// `new-chats`: who answers in a new chat with Benji, `claude` or `free`
+    /// (the free model); none: the free model once it's downloaded.
+    pub new_chats_claude: Option<bool>,
     /// `menu-bar-icon`: Benji's item in the menu bar, with Settings and Quit
     /// in its menu; on unless `off`.
     pub menu_bar_icon: bool,
@@ -313,6 +331,10 @@ pub const DEFAULT_POINT_KEY: &str = "alt+cmd+p";
 pub const DEFAULT_SHELF_KEY: &str = "ctrl+alt+cmd+h";
 /// Point for a Benji unless `pick-key` says otherwise: ⌥⌘B.
 pub const DEFAULT_PICK_KEY: &str = "alt+cmd+b";
+/// Where Benji listens for its gadget unless `gadget-port` says otherwise
+/// (`gadget_link::protocol::DEFAULT_PORT`).
+pub const DEFAULT_GADGET_PORT: u16 = 8765;
+
 /// Translate's keys unless `translate-key` says otherwise: ⌥⌘T.
 pub const DEFAULT_TRANSLATE_KEY: &str = "alt+cmd+t";
 /// Summarize's keys unless `summarize-key` says otherwise: ⌥⌘S.
@@ -326,6 +348,53 @@ fn keys(key: &str, value: &str, like: &str) -> Result<Option<String>, String> {
         "" => Err(format!("{key} is keys like {like}, or off")),
         keys => Ok(Some(keys.to_string())),
     }
+}
+
+/// `~/repo: .env, node_modules`: a repository and the paths its worktrees bring in.
+fn worktree_include(value: &str) -> Result<(PathBuf, Vec<String>), String> {
+    match value.split_once(':') {
+        Some((repo, paths)) if !repo.trim().is_empty() => {
+            let paths = paths.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+            Ok((crate::accounts::expand(repo.trim()), paths))
+        }
+        _ => Err(format!("worktree-include is a repository, a colon, then paths (~/app: .env, node_modules), not \"{value}\"")),
+    }
+}
+
+/// Where Benji listens for its gadget.
+fn gadget_port(value: &str) -> Result<u16, String> {
+    value.trim().parse().ok().filter(|port| *port >= 1024).ok_or_else(|| format!("gadget-port is a port from 1024 to 65535, not \"{value}\""))
+}
+
+/// Days before a Space's build output is cleared, unless `clean-up-after`
+/// says otherwise.
+pub const DEFAULT_CLEAN_UP_AFTER: u16 = 7;
+
+/// Whole days up to a year; `off` is 0.
+fn clean_up_after(value: &str) -> Result<u16, String> {
+    let days = if value.eq_ignore_ascii_case("off") { Some(0) } else { value.parse().ok().filter(|d| *d <= 365) };
+    days.ok_or_else(|| format!("clean-up-after is whole days from 0 (never) to 365, or off, not \"{value}\": nothing is cleared until it is"))
+}
+
+/// The Spaces' notes' folder; None for `off`.
+fn space_notes(value: &str) -> Result<Option<PathBuf>, String> {
+    if matches!(value, "" | "off") {
+        return Ok(None);
+    }
+    let folder = crate::accounts::expand(value);
+    let problem = || format!("space-notes is a folder starting with / or ~, or off, not \"{value}\"");
+    folder.is_absolute().then_some(Some(folder)).ok_or_else(problem)
+}
+
+/// `~/work: work`: a folder of projects and the one folder name their notes go under.
+fn space_notes_group(value: &str) -> Result<(PathBuf, String), String> {
+    let (folder, name) = value.split_once(':').unwrap_or((value, ""));
+    let (folder, name) = (crate::accounts::expand(folder.trim()), name.trim());
+    let plain = !matches!(name, "" | "." | "..") && !name.contains('/');
+    if !(folder.is_absolute() && plain) {
+        return Err(format!("space-notes-group is a folder, a colon, then a plain folder name (~/work: work), not \"{value}\""));
+    }
+    Ok((folder, name.to_string()))
 }
 
 impl Default for Settings {
@@ -342,7 +411,10 @@ impl Default for Settings {
             spaces_server: SpacesServer::None,
             spaces_accounts: Vec::new(),
             worktree_includes: Vec::new(),
+            space_notes: None,
+            space_note_groups: Vec::new(),
             recipes: Vec::new(),
+            clean_up_after: DEFAULT_CLEAN_UP_AFTER,
             keep_awake: true,
             keep_awake_on_battery: true,
             accounts: Vec::new(),
@@ -352,6 +424,9 @@ impl Default for Settings {
             assistant_avatar: None,
             assistant_color: None,
             assistant_sound: true,
+            gadget: false,
+            gadget_port: DEFAULT_GADGET_PORT,
+            new_chats_claude: None,
             menu_bar_icon: true,
             home_in_menu_bar: false,
             assistant_mode: crate::PermissionMode::Auto,
@@ -394,6 +469,13 @@ fn boolean(value: &str) -> Option<bool> {
         "false" | "no" | "off" | "0" => Some(false),
         _ => None,
     }
+}
+
+/// `vim-keys` in the file, wherever it stands: the last line that says
+/// true or false. The keys it brings go in before any `keybind` line, so
+/// it is looked for first. Off unless turned on.
+pub fn vim_keys(text: &str) -> bool {
+    entries(text).iter().filter(|e| e.key == "vim-keys").filter_map(|e| boolean(&e.value)).next_back().unwrap_or(false)
 }
 
 impl Settings {
@@ -471,6 +553,17 @@ impl Settings {
                     "off" => s.assistant_sound = false,
                     _ => bad(format!("assistant-sound is on or off, not \"{value}\"")),
                 },
+                "gadget" => match value.trim() {
+                    "on" => s.gadget = true,
+                    "off" => s.gadget = false,
+                    _ => bad(format!("gadget is on or off, not \"{value}\"")),
+                },
+                "gadget-port" => gadget_port(value).map(|port| s.gadget_port = port).unwrap_or_else(&mut bad),
+                "new-chats" => match value.trim() {
+                    "claude" => s.new_chats_claude = Some(true),
+                    "free" => s.new_chats_claude = Some(false),
+                    _ => bad(format!("new-chats is claude or free, not \"{value}\"")),
+                },
                 "menu-bar-icon" => match value.trim() {
                     "on" => s.menu_bar_icon = true,
                     "off" => s.menu_bar_icon = false,
@@ -532,13 +625,11 @@ impl Settings {
                 "spaces-accounts" => {
                     s.spaces_accounts = value.split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
                 }
-                "worktree-include" => match value.split_once(':') {
-                    Some((repo, paths)) if !repo.trim().is_empty() => {
-                        let paths: Vec<String> = paths.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-                        s.worktree_includes.push((crate::accounts::expand(repo.trim()), paths));
-                    }
-                    _ => bad(format!("worktree-include is a repository, a colon, then paths (~/app: .env, node_modules), not \"{value}\"")),
-                },
+                // It deletes files: a value that makes no sense turns it off.
+                "clean-up-after" => s.clean_up_after = clean_up_after(value).map_err(&mut bad).unwrap_or(0),
+                "worktree-include" => worktree_include(value).map(|include| s.worktree_includes.push(include)).unwrap_or_else(&mut bad),
+                "space-notes" => space_notes(value).map(|folder| s.space_notes = folder).unwrap_or_else(&mut bad),
+                "space-notes-group" => space_notes_group(value).map(|group| s.space_note_groups.push(group)).unwrap_or_else(&mut bad),
                 "space-agent-model" => {
                     let model = value.trim().to_lowercase();
                     s.space_agent_model = match model.as_str() {
@@ -589,7 +680,18 @@ impl Settings {
 
     /// The file as it is now; the defaults if there is none.
     pub fn load() -> Self {
-        Self::parse(&std::fs::read_to_string(path()).unwrap_or_default())
+        Self::of_file(std::fs::read_to_string(path()))
+    }
+
+    /// A config that is there and can't be read may say `off`: nothing is
+    /// cleared by itself then.
+    fn of_file(read: std::io::Result<String>) -> Self {
+        let unread = read.as_ref().err().is_some_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        let mut settings = Self::parse(&read.unwrap_or_default());
+        if unread {
+            settings.clean_up_after = 0;
+        }
+        settings
     }
 
     pub fn spaces_solo(&self) -> bool {
@@ -628,6 +730,27 @@ mod tests {
     }
 
     #[test]
+    fn cleans_up_after_days_or_never() {
+        let days = |line: &str| {
+            let s = Settings::parse(line);
+            (s.clean_up_after, s.problems.len())
+        };
+        assert_eq!(days(""), (7, 0));
+        assert_eq!(days("clean-up-after = 14\n"), (14, 0));
+        assert_eq!((days("clean-up-after = 0\n"), days("clean-up-after = off\n")), ((0, 0), (0, 0)));
+        for rubbish in ["soon", "-1", "1.5", "366", "99999999", ""] {
+            assert_eq!(days(&format!("clean-up-after = {rubbish}\n")), (0, 1), "{rubbish:?} turns it off, never to the default");
+        }
+    }
+
+    #[test]
+    fn a_config_that_cant_be_read_clears_nothing() {
+        let failed = |kind: std::io::ErrorKind| Settings::of_file(Err(kind.into())).clean_up_after;
+        assert_eq!(failed(std::io::ErrorKind::NotFound), 7);
+        assert_eq!((failed(std::io::ErrorKind::InvalidData), failed(std::io::ErrorKind::PermissionDenied)), (0, 0));
+    }
+
+    #[test]
     fn worktree_includes() {
         let s = Settings::parse_over(
             "",
@@ -644,6 +767,24 @@ mod tests {
         assert!(s.problems.iter().any(|p| p.contains("worktree-include is a repository, a colon")), "{:?}", s.problems);
     }
 
+
+    #[test]
+    fn space_notes_and_their_groups() {
+        assert_eq!(Settings::default().space_notes, None, "off until a folder is set");
+        let s = Settings::parse("space-notes = ~/Notes/Spaces\nspace-notes-group = ~/work: work\nspace-notes-group = /srv/home: at home\n");
+        let home = crate::accounts::expand("~");
+        assert_eq!(s.space_notes, Some(home.join("Notes/Spaces")));
+        assert_eq!(s.space_note_groups, [(home.join("work"), "work".to_string()), ("/srv/home".into(), "at home".to_string())]);
+        assert!(s.problems.is_empty(), "{:?}", s.problems);
+        for off in ["space-notes = off\n", "space-notes =\n"] {
+            assert_eq!(Settings::parse(&format!("space-notes = /n\n{off}")).space_notes, None);
+        }
+        assert_eq!(Settings::parse("space-notes = Notes\n").problems.len(), 1, "a relative folder");
+        for wrong in ["~/work", "~/work:", "~/work: .", "~/work: ..", "~/work: a/b", ": work", "work: work"] {
+            let s = Settings::parse(&format!("space-notes-group = {wrong}\n"));
+            assert!(s.space_note_groups.is_empty() && s.problems.len() == 1, "{wrong}: {:?}", s.problems);
+        }
+    }
 
     #[test]
     fn unset_takes_only_that_key_out() {
@@ -686,9 +827,25 @@ mod tests {
         assert_eq!(Settings::parse("assistant-color = #f60\nassistant-color = own").assistant_color, None);
         assert!(Settings::parse("").assistant_sound);
         assert!(!Settings::parse("assistant-sound = off").assistant_sound);
+        assert!(!Settings::parse("").gadget, "the gadget is off unless turned on");
+        assert_eq!(Settings::parse("").gadget_port, 8765);
+        let on = Settings::parse("gadget = on\ngadget-port = 9000\n");
+        assert!(on.gadget);
+        assert_eq!(on.gadget_port, 9000);
+        let low = Settings::parse("gadget-port = 80\n");
+        assert_eq!((low.gadget_port, low.problems.len()), (8765, 1), "no port only root may open");
         let bad = Settings::parse("assistant-color = orange");
         assert_eq!(bad.assistant_color, None);
         assert_eq!(bad.problems.len(), 1);
+    }
+
+    #[test]
+    fn reads_who_answers_new_chats() {
+        assert_eq!(Settings::parse("").new_chats_claude, None);
+        assert_eq!(Settings::parse("new-chats = claude").new_chats_claude, Some(true));
+        assert_eq!(Settings::parse("new-chats = free").new_chats_claude, Some(false));
+        let bad = Settings::parse("new-chats = gpt");
+        assert_eq!((bad.new_chats_claude, bad.problems.len()), (None, 1));
     }
 
     #[test]

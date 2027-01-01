@@ -123,6 +123,19 @@ that branch and doesn't push or merge unless you ask.
 |---|---|
 | `:Titan space` | Makes a Space: asks its name, its goal and the project folder |
 | `:Titan spaces` | Lists your Spaces; pick one to open its session, in a tab page of its own |
+| `:Titan board` | Where the work stands: the goal, the commits and what isn't committed yet |
+
+Give a few Spaces a big goal each, and step in only when one needs you:
+
+1. Make one with `:Titan space`. Say the result you want and how to prove it,
+   not the steps: "search answers in under 100 ms, proven by a benchmark".
+2. `:Titan mode auto` in it lets it work with fewer questions.
+3. Leave it. `:Titan inbox` lists what waits on you, across sessions.
+4. Steer it with a message, or from its [note](#notes).
+
+A Space splits a goal with independent parts among workers of its own, each
+in its own worktree, and asks you before it merges their work. Workers start
+in your usual permission mode, not the Space's.
 
 ## Notes
 

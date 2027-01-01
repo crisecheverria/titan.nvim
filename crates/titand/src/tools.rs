@@ -155,7 +155,10 @@ impl Host {
                 let mut place = format!(" in {folder}");
                 if arguments["worktree"].as_bool().unwrap_or(false) || text("worktree").as_deref() == Some("true") {
                     let branch = workers::branch(&name, &titan_core::control::new_key()[..6]);
-                    match titan_core::worktree::Worktree::create(&folder, &branch, "HEAD") {
+                    // The folder's own last commit: "HEAD" would be the main
+                    // checkout's, without what a Space has done.
+                    let from = titan_core::worktree::git(&["rev-parse", "HEAD"], &folder, false).unwrap_or_else(|_| "HEAD".into());
+                    match titan_core::worktree::Worktree::create(&folder, &branch, &from) {
                         Ok(tree) => {
                             if home.is_trusted(Path::new(&tree.repository)) {
                                 let _ = home.trust(Path::new(&tree.path));
@@ -358,7 +361,6 @@ impl Host {
                 result(reply, false)
             }
             "worker_watch_command" => {
-                // It runs commands with the person's rights: not for an agent kept from the shell.
                 let Some(task) = text("task") else { return result("worker_watch_command needs a task", true) };
                 let Some(command) = text("command") else { return result("worker_watch_command needs a command", true) };
                 if command.chars().count() > triggers::COMMAND_LIMIT {

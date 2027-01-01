@@ -12,6 +12,8 @@
 //! arrives as `Tagged` events from the process's threads; whoever drives
 //! the session (the feed view, a test) hands them to `receive`, in order.
 
+mod background;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -188,6 +190,14 @@ pub struct AgentSession {
     pub streaming: String,
     pub state: AgentState,
     pub compacting: bool,
+    /// What Claude Code runs in the background, by task id (empty where it
+    /// gave none), as it last said; None until it says.
+    pub background_tasks: Option<Vec<String>>,
+    /// An agent is among them, not only commands.
+    background_agent: bool,
+    /// Claude works in a turn nobody's message began, as it does when a
+    /// background agent hands its answer back.
+    own_turn: bool,
     pub model: Option<String>,
     pub claude_session_id: Option<String>,
     pub cost_usd: f64,
@@ -230,6 +240,8 @@ pub struct AgentSession {
     /// Started full or lean (`profile.rs`). A lean pane's tools come in
     /// `extra_args`, from whoever starts it.
     pub profile: crate::PaneProfile,
+    /// Whether a lean pane's first message needs every tool (`profile.rs`).
+    pub needs_full: fn(&str) -> bool,
     /// A system prompt of Titan's in place of Claude Code's (a lean pane's,
     /// a Space agent's), with `system_prompt` after it; none keeps Claude
     /// Code's and adds `system_prompt` at its end.
@@ -294,6 +306,8 @@ pub struct AgentSession {
     /// Interrupted: the turn ending next is not followed by the queue.
     hold_queue: bool,
     interrupting: bool,
+    /// The last turn to end was interrupted.
+    interrupted: bool,
     denied_by_user: HashSet<String>,
     /// Rules for actions auto mode blocked and the person allowed.
     allowed_rules: Vec<String>,
@@ -316,6 +330,9 @@ impl AgentSession {
             streaming: String::new(),
             state: AgentState::Idle,
             compacting: false,
+            background_tasks: None,
+            background_agent: false,
+            own_turn: false,
             model: None,
             claude_session_id: None,
             cost_usd: 0.,
@@ -341,12 +358,9 @@ impl AgentSession {
             pending_model: None,
             pending_effort: None,
             executable: None,
-            system_prompt: if executable::find_quick("rg").is_some() {
-                format!("{TITAN_PROMPT} {RIPGREP_PROMPT}")
-            } else {
-                TITAN_PROMPT.into()
-            },
+            system_prompt: titan_prompt(),
             profile: crate::PaneProfile::Full,
+            needs_full: crate::profile::needs_full,
             base_prompt: None,
             env: HashMap::new(),
             extra_args: Vec::new(),
@@ -380,6 +394,7 @@ impl AgentSession {
             claude_turn_open: false,
             hold_queue: false,
             interrupting: false,
+            interrupted: false,
             denied_by_user: HashSet::new(),
             allowed_rules: Vec::new(),
             once_rules: Vec::new(),
@@ -415,6 +430,18 @@ impl AgentSession {
     /// From a message going in until the last result it is owed.
     pub fn in_turn(&self) -> bool {
         self.owed > 0
+    }
+
+    /// Reading again what was said while Titan was closed, not hearing it
+    /// live (a session kept by titan-agentd, until it has caught up).
+    pub fn catching_up(&self) -> bool {
+        self.reattaching || self.replaying
+    }
+
+    /// Stopped by the person, and not at work since: nothing should set it
+    /// going again on its own.
+    pub fn was_interrupted(&self) -> bool {
+        self.interrupted && !self.in_turn()
     }
 
     /// Running a process started with other tools than Titan has now
@@ -668,6 +695,8 @@ impl AgentSession {
         if self.title.is_none() {
             self.title = transcript::title_of(&past);
         }
+        // What an earlier process ran in the background ended with it.
+        self.background_tasks.get_or_insert_default();
         let now = std::mem::take(&mut self.items);
         self.items = past;
         feed::adopt_answers(&mut self.items, 0);
@@ -948,6 +977,16 @@ impl AgentSession {
         }
     }
 
+    /// The turn it was in ends with its process.
+    fn forget_turn(&mut self) {
+        self.owed = 0;
+        self.claude_turn_open = false;
+        self.own_turn = false;
+        self.interrupting = false;
+        self.background_tasks = Some(Vec::new());
+        self.set_streaming(String::new());
+    }
+
     /// Replace the process to apply a launch flag, continuing the same
     /// conversation. Not started yet: it picks the flag up on start.
     fn restart(&mut self, notice: &str) {
@@ -955,10 +994,7 @@ impl AgentSession {
         self.close();
         // The old process's results will never arrive (its generation is
         // gone), so what it owed is forgotten with it.
-        self.owed = 0;
-        self.claude_turn_open = false;
-        self.interrupting = false;
-        self.set_streaming(String::new());
+        self.forget_turn();
         self.state = AgentState::Idle;
         if !was_running || self.needs_trust {
             return;
@@ -987,10 +1023,7 @@ impl AgentSession {
             return true;
         }
         self.close();
-        self.owed = 0;
-        self.claude_turn_open = false;
-        self.interrupting = false;
-        self.set_streaming(String::new());
+        self.forget_turn();
         self.state = AgentState::Idle;
         let settings = home.settings();
         self.default_model = settings.get("model").and_then(Value::as_str).map(String::from);
@@ -1021,10 +1054,7 @@ impl AgentSession {
     fn handle_exit(&mut self, status: i32) {
         self.exit_status = Some(status);
         self.compacting = false;
-        self.owed = 0;
-        self.claude_turn_open = false;
-        self.interrupting = false;
-        self.set_streaming(String::new());
+        self.forget_turn();
         self.cancel_pending(None);
         self.state = if status == 0 { AgentState::Done } else { AgentState::Error(format!("claude exited {status}")) };
         // Gone, whatever ended it: the next message resumes in a new process.
@@ -1134,7 +1164,7 @@ impl AgentSession {
         if self.profile == crate::PaneProfile::Lean
             && self.resume_id.is_none()
             && !self.items.iter().any(|i| matches!(i.kind, ItemKind::User(_)))
-            && crate::profile::needs_full(trimmed)
+            && (self.needs_full)(trimmed)
         {
             self.switch_full("Started with every tool: this asks for a ticket or a service only an MCP server reaches.", true);
         }
@@ -1189,19 +1219,13 @@ impl AgentSession {
     }
 
     fn send_next_queued(&mut self) {
+        let held = std::mem::take(&mut self.hold_queue);
         // The daemon sends its own queue (`Flushed`).
-        if matches!(self.backend, Some(Backend::Daemon { .. })) {
-            self.hold_queue = false;
+        let daemons = matches!(self.backend, Some(Backend::Daemon { .. }));
+        if held || daemons {
             return;
         }
-        if self.hold_queue {
-            self.hold_queue = false;
-            return;
-        }
-        if self.queued.is_empty() {
-            return;
-        }
-        let next = self.queued.remove(0);
+        let Some(next) = (!self.queued.is_empty()).then(|| self.queued.remove(0)) else { return };
         self.send(&next.text, next.attachments);
     }
 
@@ -1535,6 +1559,7 @@ impl AgentSession {
             Some("assistant") => {
                 let parent = event["parent_tool_use_id"].as_str();
                 if parent.is_none() {
+                    self.own_turn = true;
                     self.set_streaming(String::new());
                 }
                 let uuid = event["uuid"].as_str().map(String::from);
@@ -1549,32 +1574,7 @@ impl AgentSession {
                     }
                 }
             }
-            Some("user") => {
-                // The person's own message, echoed as Claude takes it in:
-                // while a turn is open, folded into it.
-                if event["isReplay"] == true {
-                    // Claude Code's own, not one Titan sent (a background
-                    // task finished): nothing was owed for it, and folded
-                    // into a running turn it doesn't end the turn.
-                    if is_own_notice(&event["message"]["content"]) {
-                        self.claude_turn_open = true;
-                        return;
-                    }
-                    if self.claude_turn_open {
-                        self.owed = self.owed.saturating_sub(1);
-                    } else {
-                        self.claude_turn_open = true;
-                    }
-                    return;
-                }
-                // Notes for the model (a skill's whole SKILL.md), not the conversation.
-                if event["isSynthetic"] == true || event["isMeta"] == true {
-                    return;
-                }
-                // Otherwise tool results, or a subagent's task; as "assistant", so they aren't the person's turn.
-                self.append(&event["message"], "assistant", None, event["parent_tool_use_id"].as_str());
-                self.activity = "Thinking".into();
-            }
+            Some("user") => self.handle_user(&event),
             Some("result") => self.handle_result(&event),
             Some("conversation_reset") => {
                 // /clear: a new conversation; a restart must not resume the old one.
@@ -1584,6 +1584,8 @@ impl AgentSession {
                     self.active_resume_id = Some(next.into());
                 }
                 self.items.clear();
+                self.background_tasks = Some(Vec::new());
+                self.own_turn = false;
                 // What it read is gone with the conversation.
                 self.tainted = None;
                 self.context_used = None;
@@ -1654,6 +1656,8 @@ impl AgentSession {
                 }
                 self.version += 1;
             }
+            Some("background_tasks_changed") => self.set_background_tasks(&event["tasks"]),
+            Some("task_notification") => self.version += feed::end_task_told(&mut self.items, event) as u64,
             // Compacting: a status as it starts and ends, then a boundary.
             Some("status") => {
                 if event["status"] == "compacting" {
@@ -1677,21 +1681,7 @@ impl AgentSession {
                 let notice = feed::compact_notice(metadata);
                 self.notice(notice);
             }
-            // What Claude Code itself has to tell the person, which its own
-            // terminal would show: a permission rule it couldn't save, a
-            // plugin marketplace it couldn't read, a tool it couldn't use in
-            // the folder. Its status lines (level info) aren't news, and one
-            // said already in this conversation isn't said again.
-            Some("informational") => {
-                let text = event["content"].as_str().unwrap_or_default().trim();
-                if text.is_empty() || event["level"] == "info" {
-                    return;
-                }
-                let line = format!("Claude Code: {text}");
-                if !self.items.iter().any(|i| matches!(&i.kind, ItemKind::Notice(t) if *t == line)) {
-                    self.notice(line);
-                }
-            }
+            Some("informational") => self.say_informational(event),
             _ => {}
         }
     }
@@ -1740,6 +1730,7 @@ impl AgentSession {
 
     fn handle_result(&mut self, event: &Value) {
         self.claude_turn_open = false;
+        self.own_turn = false;
         self.owed = self.owed.saturating_sub(1);
         // An "Allow once" rule lasts for the reply it was given for.
         if !self.once_rules.is_empty() {
@@ -1767,9 +1758,9 @@ impl AgentSession {
         }
         let subtype = event["subtype"].as_str().unwrap_or("success").to_string();
         let mut failure = None;
-        if self.interrupting {
+        self.interrupted = std::mem::take(&mut self.interrupting);
+        if self.interrupted {
             // Stopped on purpose: nothing failed and nothing finished.
-            self.interrupting = false;
             self.state = AgentState::Done;
             self.turn_started_at = None;
         } else if subtype != "success" {
@@ -1968,6 +1959,10 @@ impl Drop for AgentSession {
 
 // MARK: - Helpers
 
+fn titan_prompt() -> String {
+    if executable::find_quick("rg").is_some() { format!("{TITAN_PROMPT} {RIPGREP_PROMPT}") } else { TITAN_PROMPT.into() }
+}
+
 fn user_message(text: &str, attachments: &[Attachment]) -> Value {
     let mut content = Vec::new();
     for a in attachments {
@@ -2107,18 +2102,6 @@ pub fn plugin_changes_what_loads(command: &[String]) -> bool {
         return command.get(1).is_some_and(|c| ["add", "remove", "rm", "update"].contains(&c.as_str()));
     }
     ["install", "i", "uninstall", "remove", "enable", "disable", "update", "prune", "autoremove"].contains(&first.as_str())
-}
-
-
-/// What Claude Code puts in a turn by itself (a background task's
-/// `<task-notification>`), echoed as a message is: never one Titan sent.
-fn is_own_notice(content: &Value) -> bool {
-    let text = match content {
-        Value::String(s) => s.as_str(),
-        Value::Array(blocks) => blocks.iter().find_map(|b| b["text"].as_str()).unwrap_or(""),
-        _ => "",
-    };
-    text.trim_start().starts_with("<task-notification>")
 }
 
 /// What a lean pane is started with when it goes full (`go_full`).

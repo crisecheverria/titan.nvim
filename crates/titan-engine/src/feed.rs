@@ -140,6 +140,8 @@ impl FeedItem {
 
 /// The tools that start a subagent.
 pub const SUBAGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
+/// The tool that runs a workflow, always in the background.
+pub const WORKFLOW_TOOL: &str = "Workflow";
 
 /// The answers subagents handed back, among `items[from..]`, put under
 /// their calls: a result whose call is a subagent's is the subagent's own.
@@ -152,6 +154,126 @@ pub fn adopt_answers(items: &mut [FeedItem], from: usize) {
         let call = items[..at].iter().rev().find(|i| matches!(&i.kind, ItemKind::Tool { id, .. } if id == tool_id));
         if call.is_some_and(|c| c.subagent.is_some()) {
             items[at].parent = Some(tool_id.clone());
+        }
+    }
+}
+
+/// What an Agent call in the background gets back at once: only that it
+/// was launched. Its answer comes when it ends, as a notice (`end_task`).
+const LAUNCHED: &str = "Async agent launched";
+
+/// Whether an Agent call's result says only that it was launched.
+pub fn is_launch(result: &str) -> bool {
+    result.trim_start().starts_with(LAUNCHED)
+}
+
+/// The id Claude Code gave the task launched, from the launch's words.
+pub fn launched_task(result: &str) -> Option<String> {
+    let id: String = result.split_once("agentId:")?.1.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// The end of a task that ran in the background, from the
+/// `<task-notification>` Claude Code puts in the conversation. Not a
+/// published format: what it doesn't say is left out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskEnd {
+    /// The call that started it, or the one that told it to go on.
+    pub call: String,
+    /// The id its launch gave it.
+    pub task: Option<String>,
+    /// What it handed back, else the notice's own summary.
+    pub text: String,
+    /// It ended any way but `completed`.
+    pub failed: bool,
+}
+
+/// Whether `text` is Claude Code's notice that a background task ended.
+pub fn is_task_notice(text: &str) -> bool {
+    text.trim_start().starts_with("<task-notification>")
+}
+
+/// Whether an end says only that the agent's report went to its caller in
+/// a message of its own.
+fn is_handed_over(answer: &str) -> bool {
+    answer.starts_with("This agent's report was delivered to you as a message")
+}
+
+/// The end a notice tells of; none when it isn't one, or names no call.
+pub fn task_end(text: &str) -> Option<TaskEnd> {
+    if !is_task_notice(text) {
+        return None;
+    }
+    // The answer is anyone's text, tags and all: the notice's own fields
+    // are before it, and it goes on to the last closing tag.
+    let (head, answer) = match text.split_once("<result>") {
+        Some((head, rest)) => (head, rest.rsplit_once("</result>").map_or(rest, |(answer, _)| answer).trim()),
+        None => (text, ""),
+    };
+    let call = inner("tool-use-id", head).filter(|c| !c.is_empty())?;
+    let text = if answer.is_empty() || is_handed_over(answer) { inner("summary", head).unwrap_or_default() } else { answer.to_string() };
+    let failed = inner("status", head).is_some_and(|s| s != "completed");
+    let task = inner("task-id", head).filter(|t| !t.is_empty());
+    Some(TaskEnd { call, task, text, failed })
+}
+
+/// The notice `text` put with the call it ends, as that call's result: an
+/// Agent's or a Workflow's only (a background command's is nobody's row).
+/// A task told to go on ends again, and its latest end counts. False when
+/// nothing was added.
+pub fn end_task(items: &mut Vec<FeedItem>, text: &str) -> bool {
+    task_end(text).is_some_and(|end| put_end(items, end))
+}
+
+/// The same from the stream, which tells it as an event of its own.
+pub fn end_task_told(items: &mut Vec<FeedItem>, event: &Value) -> bool {
+    let word = |key: &str| event[key].as_str().unwrap_or_default().to_string();
+    let task = Some(word("task_id")).filter(|t| !t.is_empty());
+    let end = TaskEnd { call: word("tool_use_id"), task, text: word("summary"), failed: event["status"].as_str().is_some_and(|s| s != "completed") };
+    put_end(items, end)
+}
+
+fn put_end(items: &mut Vec<FeedItem>, end: TaskEnd) -> bool {
+    let Some(call) = ended_call(items, &end) else { return false };
+    let text = if is_handed_over(&end.text) { last_words(items, &call) } else { end.text };
+    let mut result = FeedItem::new(ItemKind::ToolResult { tool_id: call.clone(), text, is_error: end.failed });
+    result.parent = Some(call);
+    items.push(result);
+    true
+}
+
+/// The last thing the agent of `call` said.
+fn last_words(items: &[FeedItem], call: &str) -> String {
+    let said = items.iter().rev().find_map(|i| match &i.kind {
+        ItemKind::Assistant(text) if i.parent.as_deref() == Some(call) && !text.trim().is_empty() => Some(text.clone()),
+        _ => None,
+    });
+    said.unwrap_or_else(|| "Its report went to the session".into())
+}
+
+/// The call an end belongs to. An agent told to go on (SendMessage) ends
+/// naming that call: its task's id leads to the one that launched it.
+fn ended_call(items: &[FeedItem], end: &TaskEnd) -> Option<String> {
+    let results = || {
+        items.iter().filter_map(|i| match &i.kind {
+            ItemKind::ToolResult { tool_id, text, .. } => Some((tool_id, text)),
+            _ => None,
+        })
+    };
+    let named = items.iter().find_map(|i| match &i.kind {
+        ItemKind::Tool { id, name, .. } if *id == end.call => Some((i.subagent.is_some(), name == WORKFLOW_TOOL)),
+        _ => None,
+    });
+    match named {
+        Some((_, true)) => Some(end.call.clone()),
+        // One its caller waited for has its answer already.
+        Some((true, _)) => {
+            let mut own = results().filter(|(id, _)| **id == end.call).peekable();
+            (own.peek().is_none() || own.any(|(_, text)| is_launch(text))).then(|| end.call.clone())
+        }
+        _ => {
+            let task = end.task.as_deref()?;
+            results().find(|(_, text)| is_launch(text) && launched_task(text).as_deref() == Some(task)).map(|(id, _)| id.clone())
         }
     }
 }
@@ -831,6 +953,66 @@ mod tests {
             let mode = std::fs::metadata(std::path::Path::new(path).parent().unwrap()).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700, "only this user reads the pictures");
         }
+    }
+
+    fn notice_of(call: &str, status: &str, rest: &str) -> String {
+        format!("<task-notification>\n<task-id>t</task-id>\n<tool-use-id>{call}</tool-use-id>\n<status>{status}</status>\n<summary>Agent \"x\" {status}</summary>\n{rest}\n</task-notification>")
+    }
+
+    #[test]
+    fn a_notice_ends_the_call_it_names() {
+        let calls = json!({"content": [
+            {"type": "tool_use", "id": "a1", "name": "Agent", "input": {"prompt": "look"}},
+            {"type": "tool_use", "id": "w1", "name": "Workflow", "input": {}},
+            {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "sleep 9"}},
+        ]});
+        let mut items = items_from_message(&calls, "assistant", None);
+        let last = |items: &[FeedItem]| match &items.last().unwrap().kind {
+            ItemKind::ToolResult { tool_id, text, is_error } => (tool_id.clone(), text.clone(), *is_error),
+            other => panic!("{other:?}"),
+        };
+        let launch = |id: &str| FeedItem::new(ItemKind::ToolResult { tool_id: id.into(), text: "Async agent launched successfully.\nagentId: t (internal)".into(), is_error: false });
+        items.push(launch("a1"));
+        assert!(end_task(&mut items, &notice_of("a1", "completed", "<result>Found it.\n<status>odd</status> </result> too.</result>\n<usage><tool_uses>2</tool_uses></usage>")));
+        assert_eq!(last(&items), ("a1".into(), "Found it.\n<status>odd</status> </result> too.".into(), false));
+        assert_eq!(items.last().unwrap().parent.as_deref(), Some("a1"), "not a row of its own");
+        // Again, by an agent told to go on: its end names the call that told
+        // it, and only its task leads to the agent's own.
+        assert!(end_task(&mut items, &notice_of("send", "failed", "")));
+        assert_eq!(last(&items), ("a1".into(), "Agent \"x\" failed".into(), true));
+        assert!(end_task(&mut items, &notice_of("w1", "completed", "<result>This agent's report was delivered to you as a message from \"t\".</result>")));
+        assert_eq!(last(&items), ("w1".into(), "Agent \"x\" completed".into(), false));
+        // A command's, a call not here, and what isn't whole: nothing.
+        let count = items.len();
+        for text in [notice_of("b1", "completed", "").replace("<task-id>t<", "<task-id>b<"), notice_of("gone", "completed", "").replace("<task-id>t<", "<task-id>g<"), "<task-notification>".into(), "<task-notification><tool-use-id>a1".into(), "a1 completed".into()] {
+            assert!(!end_task(&mut items, &text), "{text}");
+        }
+        assert_eq!(items.len(), count);
+        // Told by the stream, a report handed over is not the notice's words.
+        let told = json!({"tool_use_id": "a1", "status": "completed", "summary": "This agent's report was delivered to you as a message from \"t\"."});
+        assert!(end_task_told(&mut items, &told));
+        assert_eq!(last(&items), ("a1".into(), "Its report went to the session".into(), false));
+        let mut words = FeedItem::new(ItemKind::Assistant("All is well.".into()));
+        words.parent = Some("a1".into());
+        items.push(words);
+        assert!(end_task_told(&mut items, &told));
+        assert_eq!(last(&items).1, "All is well.");
+        // One its caller waited for: its answer stands.
+        let mut waited = items_from_message(&json!({"content": [
+            {"type": "tool_use", "id": "a2", "name": "Agent", "input": {"prompt": "look"}},
+            {"type": "tool_result", "tool_use_id": "a2", "content": "Here it is."},
+        ]}), "assistant", None);
+        assert!(!end_task(&mut waited, &notice_of("a2", "completed", "")));
+        // The least it can say still ends it.
+        assert_eq!(task_end("<task-notification><tool-use-id>a1</tool-use-id>"), Some(TaskEnd { call: "a1".into(), task: None, text: String::new(), failed: false }));
+    }
+
+    #[test]
+    fn a_launch_is_not_an_answer() {
+        let launch = "Async agent launched successfully. (internal)\nagentId: a16ed51 (internal ID)";
+        assert!(is_launch(launch) && !is_launch("Launched it."));
+        assert_eq!(launched_task(launch).as_deref(), Some("a16ed51"));
+        assert_eq!(launched_task("Async agent launched. agentId: (none)"), None);
     }
 
     #[test]

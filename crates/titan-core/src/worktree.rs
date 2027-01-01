@@ -87,6 +87,7 @@ pub fn git(arguments: &[&str], directory: &str, no_hooks: bool) -> Result<String
     }
 }
 
+
 /// The top of the checkout `folder` is in, and the repository's main
 /// checkout: from inside a worktree, the common git dir's parent.
 pub fn locate(folder: &str) -> Result<(String, String), String> {
@@ -118,6 +119,42 @@ pub fn git_dirs(folder: &str) -> Option<(String, String)> {
     let dirs = (common != own).then_some((common, own))?;
     found.lock().unwrap().insert(folder.to_string(), dirs.clone());
     Some(dirs)
+}
+
+/// One checkout `git worktree list` names; the main one comes first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listed {
+    pub path: String,
+    /// Its commit; empty in a bare repository.
+    pub head: String,
+    /// None when detached.
+    pub branch: Option<String>,
+    pub bare: bool,
+    pub locked: bool,
+    /// Its folder is gone.
+    pub prunable: bool,
+}
+
+/// `git worktree list --porcelain -z`: lines that end in NUL, an empty one
+/// after each checkout.
+pub(crate) fn parse_list(text: &str) -> Vec<Listed> {
+    let mut found: Vec<Listed> = Vec::new();
+    for line in text.split('\0') {
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        if key == "worktree" {
+            found.push(Listed { path: value.into(), ..Default::default() });
+        }
+        let Some(tree) = found.last_mut() else { continue };
+        match key {
+            "HEAD" => tree.head = value.into(),
+            "branch" => tree.branch = Some(value.trim_start_matches("refs/heads/").into()),
+            "bare" => tree.bare = true,
+            "locked" => tree.locked = true,
+            "prunable" => tree.prunable = true,
+            _ => {}
+        }
+    }
+    found
 }
 
 /// What a new worktree starts on (Swift's `Worktree.Start`).
@@ -192,16 +229,8 @@ pub fn branches(folder: &str) -> Result<Branches, String> {
     let origin_head = git(&["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], &repository, false).ok().filter(|s| !s.is_empty());
 
     // Branch → the folder it is checked out in.
-    let mut checked_out = std::collections::HashMap::new();
-    let mut folder: Option<String> = None;
-    for line in git(&["worktree", "list", "--porcelain"], &repository, false).unwrap_or_default().lines() {
-        if let Some(f) = line.strip_prefix("worktree ") {
-            folder = Some(f.to_string());
-        }
-        if let (Some(b), Some(f)) = (line.strip_prefix("branch refs/heads/"), &folder) {
-            checked_out.insert(b.to_string(), f.clone());
-        }
-    }
+    let trees = parse_list(&git(&["worktree", "list", "--porcelain", "-z"], &repository, false).unwrap_or_default());
+    let checked_out: std::collections::HashMap<String, String> = trees.into_iter().filter_map(|t| Some((t.branch?, t.path))).collect();
 
     let refs = git(&["for-each-ref", "--sort=-committerdate", "--format=%(refname)%09%(committerdate:unix)", "refs/heads", "refs/remotes"], &repository, false)
         .unwrap_or_default();

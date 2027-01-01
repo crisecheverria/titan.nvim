@@ -386,6 +386,10 @@ pub static COMMANDS: &[Command] = &[
         &["approvals", "approve", "permission", "allow", "deny", "questions", "waiting", "needs you", "blocked"], true),
     cmd("show_running", None, "Running in Background…", None, Some("gearshape.2"),
         &["processes", "jobs", "servers", "ports", "detached", "stop", "kill"], true),
+    cmd("show_clean_up", None, "Clean Up…", None, Some("trash"),
+        &["worktrees", "disk", "space", "target", "build", "delete", "remove", "merged", "old"], true),
+    cmd("show_workflows", None, "Workflows and Agents", None, Some("person.2"),
+        &["subagents", "background", "runs", "phases", "progress", "claude", "pane"], true),
     // The person's own: refused to every remote caller (workspace/remote.rs).
     cmd("toggle_agent_use", None, "Let Agents Use This Pane", None, Some("hand.raised"),
         &["grant", "claude", "agent", "remote", "access", "titan do"], true),
@@ -412,6 +416,12 @@ pub static COMMANDS: &[Command] = &[
         &["zoom", "maximize", "full"], true),
     cmd("goto_split", Some("next"), "Next Pane", Some("cmd+]"), Some("arrow.right.square"), &[], true),
     cmd("goto_split", Some("previous"), "Previous Pane", Some("cmd+["), Some("arrow.left.square"), &[], true),
+    // The port's own: by where the panes are. No key of their own, but
+    // `vim-keys` gives them ctrl+h/j/k/l.
+    cmd("goto_split", Some("left"), "Pane Left", None, Some("arrow.left.square"), &["focus", "west"], true),
+    cmd("goto_split", Some("right"), "Pane Right", None, Some("arrow.right.square"), &["focus", "east"], true),
+    cmd("goto_split", Some("up"), "Pane Above", None, Some("arrow.up.square"), &["focus", "north", "up"], true),
+    cmd("goto_split", Some("down"), "Pane Below", None, Some("arrow.down.square"), &["focus", "south", "down"], true),
     cmd("next_tab", None, "Next Tab", Some("cmd+shift+]"), Some("arrow.right.to.line"), &[], true),
     cmd("previous_tab", None, "Previous Tab", Some("cmd+shift+["), Some("arrow.left.to.line"), &[], true),
     cmd("goto_tab", Some("1"), "Tab 1", Some("cmd+1"), None, &[], false),
@@ -426,6 +436,11 @@ pub static COMMANDS: &[Command] = &[
     cmd("increase_font_size", None, "Bigger Text", Some("cmd+="), Some("plus.magnifyingglass"), &[], false),
     cmd("decrease_font_size", None, "Smaller Text", Some("cmd+-"), Some("minus.magnifyingglass"), &[], false),
     cmd("reset_font_size", None, "Default Text Size", Some("cmd+0"), Some("1.magnifyingglass"), &[], false),
+    // Its key is the right Option key, which no binding can name
+    // (`dictation-key`). Held, it listens until let go; tapped, until pressed again
+    // (workspace/dictation.rs). The person's own, like the grants above.
+    cmd("dictate", None, "Dictate", None, Some("mic"),
+        &["voice", "speech to text", "microphone", "talk", "speak", "transcribe", "whisper"], true),
     cmd("start_search", None, "Find…", Some("cmd+f"), Some("magnifyingglass"), &["search"], true),
     cmd("navigate_search", Some("next"), "Find Next", Some("cmd+g"), None, &[], false),
     cmd("navigate_search", Some("previous"), "Find Previous", Some("cmd+shift+g"), None, &[], false),
@@ -666,6 +681,9 @@ pub fn unescape(text: &str) -> Option<String> {
     Some(result)
 }
 
+/// Vim's keys for the four directions, with ctrl under `vim-keys`.
+const VIM_MOVES: [(&str, &str); 4] = [("h", "left"), ("j", "down"), ("k", "up"), ("l", "right")];
+
 /// One key (or sequence of keys) and what it does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyBinding {
@@ -699,6 +717,27 @@ impl KeyBindings {
             })
             .collect();
         Self { all }
+    }
+
+    /// The defaults, with `vim-keys` on or off: ctrl+h/j/k/l between the
+    /// panes. Defaults like the others, so any `keybind` line wins over them.
+    pub fn defaults_for(vim: bool) -> Self {
+        let mut bindings = Self::defaults();
+        if vim {
+            for (key, direction) in VIM_MOVES {
+                bindings.bind(vec![KeyTrigger::new(key, Mods::CONTROL)], Some(KeyAction::with("goto_split", direction)), None);
+            }
+        }
+        bindings
+    }
+
+    /// The direction a press moves in by `vim-keys` alone, not by a
+    /// `keybind` line: only these keys are left to Neovim and fzf.
+    pub fn vim_move(&self, candidates: &[KeyTrigger]) -> Option<&'static str> {
+        VIM_MOVES.into_iter().map(|(_, direction)| direction).find(|direction| {
+            let action = KeyAction::with("goto_split", direction);
+            self.all.iter().any(|b| b.line.is_none() && b.action == action && b.sequence.len() == 1 && candidates.contains(&b.sequence[0]))
+        })
     }
 
     pub fn clear(&mut self) {
@@ -918,7 +957,7 @@ mod tests {
 
     /// `TitanConfig.apply` for `keybind` lines only.
     fn apply(text: &str) -> (KeyBindings, Vec<String>) {
-        let mut bindings = KeyBindings::defaults();
+        let mut bindings = KeyBindings::defaults_for(crate::config::vim_keys(text));
         let mut problems = Vec::new();
         let mut bound = FileBound::new();
         for entry in crate::config::entries(text) {
@@ -1091,5 +1130,35 @@ mod tests {
         assert!(action("new_split", &args(&[("dir", "down")])).unwrap_err().contains("new_split takes direction=right|down"));
         assert!(action("new_splt", &none).unwrap_err().contains("isn't an action Titan knows"));
         assert!(action("unbind", &none).is_err() && action("ignore", &none).is_err());
+    }
+
+    #[test]
+    fn panes_by_direction() {
+        assert_eq!(parse_action("goto_split:left"), Ok(Some(KeyAction::with("goto_split", "left"))));
+        let given = BTreeMap::from([("direction".to_string(), "up".to_string())]);
+        assert_eq!(action("goto_split", &given), Ok(KeyAction::with("goto_split", "up")));
+        assert_eq!(usage("goto_split"), "direction=next|previous|left|right|up|down");
+        assert!(parse_action("goto_split:sideways").is_err());
+    }
+
+    #[test]
+    fn vim_keys() {
+        let moves = |b: &KeyBindings| ["h", "j", "k", "l"].map(|k| b.vim_move(&triggers_for(k, true, false, false, false)));
+        let on = [Some("left"), Some("down"), Some("up"), Some("right")];
+        assert_eq!(moves(&apply("").0), [None; 4], "off unless turned on");
+        assert_eq!(apply("").0, KeyBindings::defaults());
+        assert_eq!(moves(&apply("vim-keys = true\n").0), on);
+        assert_eq!(apply("vim-keys = true\n").0.vim_move(&triggers_for("h", true, false, true, false)), None, "not ctrl+shift+h");
+        // Any keybind line wins, also above vim-keys, and says nothing is wrong.
+        let (b, problems) = apply("keybind = ctrl+h=new_tab\nkeybind = ctrl+j=unbind\nkeybind = ctrl+k>x=new_tab\nvim-keys = true\n");
+        assert_eq!(moves(&b), [None, None, None, Some("right")]);
+        assert_eq!(b.action_for(&key("ctrl+h")), Some(&KeyAction::new("new_tab")));
+        assert_eq!(b.action_for(&key("ctrl+j")), None);
+        assert!(b.is_prefix(&key("ctrl+k")) && problems.is_empty());
+        assert_eq!(moves(&apply("vim-keys = on\nkeybind = clear\n").0), [None; 4]);
+        // The person's own line for the same move is theirs: no program is asked.
+        assert_eq!(moves(&apply("vim-keys = on\nkeybind = ctrl+h=goto_split:left\n").0)[0], None);
+        assert_eq!(moves(&apply("vim-keys = true\nvim-keys = maybe\n").0), on);
+        assert_eq!(moves(&apply("vim-keys = true\nvim-keys = off\n").0), [None; 4]);
     }
 }

@@ -405,6 +405,13 @@ in a new tab, which becomes the Space's tab if it has none yet. Under
 `space_tabs = false` turns the tab pages off: the Space opens in the window
 you are in, as before.
 
+Deleting a Space, here or anywhere else, closes its tab page, so `:restart`
+doesn't bring it back; a session you kept is still in `:Titan`. Files and
+terminals open there stay as hidden buffers, and a tab page showing a file
+with unsaved changes stays open. When a worktree is gone, whatever else was
+in it moves to the project's folder: `:restart` can't load a tab page whose
+folder is missing, or any after it.
+
 `:Titan space 2` goes to Space 2, `:Titan space next` and `prev` to the one
 after and before (round at the ends), and `:Titan space last` back to the
 Space you were in before this one. From Lua: `require("titan").go_space(2)`,

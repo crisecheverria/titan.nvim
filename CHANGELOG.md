@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A Space opens in a tab page of its own, made the first time with `:tcd` to its worktree; its session and board stay there, and opening it again goes back to it. This changes what opening a Space did: `space_tabs = false` keeps it in the window you are in. Not under neorex.
+- Deleting a Space closes its tab page, and nothing stays in a worktree that is gone. `:restart` used to stop there with "E344: Can't find directory" and leave the tab pages after it empty.
 - `require("titan").tabline_spaces()`: every Space by number with its state (⚑ needs you, … working, ✓ ready, ! error, ○ not running, ✗ worktree gone), the one in view named, for your tabline. Cached, made again when Spaces, sessions or the tab change.
 - `:Titan space <n>`, `:Titan space next|prev|last` go from Space to Space (`go_space`, `next_space`, `prev_space`, `last_space` from Lua). `space_keys = true` sets `<C-1>`..`<C-9>`, `<C-,>`, `<C-.>` and `` <C-`> `` for them. `:Titan space` followed by other words now says there is no such subcommand instead of starting a new Space.
 - `:Titan space new` makes a Space too, as `:Titan space` does, and completes after `:Titan space`.
@@ -46,6 +47,7 @@
 - Opening a tool's result no longer loses the place of the block after it.
 - `:Titan stats` counts over the last 1,000 draws; `lag_max` and `apply_max` are still the slowest ever.
 - The plugin is split into small modules in layers, described in `lua/titan/README.md`.
+- `E5002: Cannot find window number` no longer shows while a Space's worktree is gone and a popup, such as a notification, is on screen.
 
 ## 0.1.0
 
