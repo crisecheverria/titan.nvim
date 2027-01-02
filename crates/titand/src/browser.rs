@@ -8,53 +8,16 @@
 //! It runs as installed (`chrome-devtools-mcp` on the PATH), else through
 //! `npx`. `TITAND_BROWSER=off` turns it off.
 
-use std::path::PathBuf;
-
 use serde_json::{Value, json};
+pub use titan_core::chrome::Browser;
 
 /// The MCP server's name, so its tools are `mcp__chrome-devtools__<tool>`.
 pub const SERVER: &str = "chrome-devtools";
 
-/// How long a session's Chrome stays open with nothing asked of it.
-pub const IDLE: &str = "30m";
-
-/// The command that runs the server.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Browser {
-    pub command: PathBuf,
-    pub args: Vec<String>,
-}
-
-impl Browser {
-    /// Chrome DevTools MCP as found: installed, else through npx; None
-    /// when it's turned off, or there's no Chrome or no way to run it.
-    pub fn find() -> Option<Browser> {
-        if std::env::var("TITAND_BROWSER").is_ok_and(|v| v == "off" || v.is_empty()) {
-            return None;
-        }
-        chrome()?;
-        let find = |name: &str| titan_core::executable::find(name, None);
-        let (command, mut args) = match find("chrome-devtools-mcp") {
-            Some(installed) => (installed, Vec::new()),
-            None => (find("npx")?, vec!["-y".to_string(), "chrome-devtools-mcp@latest".to_string()]),
-        };
-        args.extend(["--isolated".into(), "--idleTimeout".into(), IDLE.into()]);
-        Some(Browser { command, args })
-    }
-
-    /// Its entry in a session's `--mcp-config`.
-    pub fn server(&self) -> Value {
-        json!({ "type": "stdio", "command": self.command.to_string_lossy(), "args": self.args })
-    }
-}
-
-/// Google Chrome, where macOS keeps apps.
-fn chrome() -> Option<PathBuf> {
-    let app = "Google Chrome.app/Contents/MacOS/Google Chrome";
-    [PathBuf::from("/Applications").join(app), titan_core::paths::home_dir().join("Applications").join(app)].into_iter().find(|p| p.is_file()).or_else(|| {
-        // Not a Mac: the server finds Chrome itself.
-        (!cfg!(target_os = "macos")).then(PathBuf::new)
-    })
+/// Chrome DevTools MCP as found (`Browser::find`), unless it's turned off.
+pub fn find() -> Option<Browser> {
+    let off = std::env::var("TITAND_BROWSER").is_ok_and(|v| v == "off" || v.is_empty());
+    if off { None } else { Browser::find() }
 }
 
 /// Whether the account already gives its sessions Chrome DevTools MCP (its

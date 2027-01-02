@@ -76,12 +76,13 @@ function S.open(key, cwd, opts)
 end
 
 -- A new session in `dir`; without one, asks which folder (Neovim's to start
--- with, so Enter keeps it; Esc starts nothing).
-function S.new(dir)
+-- with, so Enter keeps it; Esc starts nothing). `agent`: one to use instead
+-- of Claude, "antigravity" or "mistral".
+function S.new(dir, agent)
   if not dir or dir == "" then
-    return Ask.type_in({ prompt = "Titan: new session in ", default = vim.fn.fnamemodify(vim.fn.getcwd(), ":~") .. "/", completion = "dir" }, function(folder)
+    return Ask.type_in({ prompt = ("Titan: new %ssession in "):format(agent and agent:gsub("^%l", string.upper) .. " " or ""), default = vim.fn.fnamemodify(vim.fn.getcwd(), ":~") .. "/", completion = "dir" }, function(folder)
       if folder and folder ~= "" then
-        S.new(folder)
+        S.new(folder, agent)
       end
     end)
   end
@@ -89,11 +90,16 @@ function S.new(dir)
   if vim.fn.isdirectory(cwd) == 0 then
     return vim.notify("Titan: no folder " .. vim.fn.fnamemodify(cwd, ":~"), vim.log.levels.ERROR)
   end
-  Client:request({ op = "new", cwd = cwd }, function(m)
+  Client:request({ op = "new", cwd = cwd, agent = agent }, function(m)
     if m.type == "created" then
       S.open(m.session, cwd)
     end
   end)
+end
+
+-- The same with `agent`, as :Titan antigravity and :Titan mistral do.
+function S.new_with(agent, dir)
+  S.new(dir, agent)
 end
 
 -- Opens a Space by its id in its own tab page: set by tabs.lua, which
@@ -155,13 +161,28 @@ function S.next()
   vim.notify("Titan: nothing needs you")
 end
 
--- Sets a setting of the session in view: `value`, else one picked.
 local settings = {
   model = { "fable", "opus", "sonnet", "haiku" },
   effort = { "low", "medium", "high", "xhigh", "max" },
   mode = { "manual", "acceptEdits", "auto", "bypassPermissions" },
 }
 
+-- Another agent's models are its own, known once it has started.
+local function choose_model(st, apply)
+  if #(st.models or {}) == 0 then
+    return vim.notify(("Titan: %s says which models it has once it has started: send it a message first"):format(st.agent))
+  end
+  Ask.choose(st.models, {
+    prompt = "Titan · model",
+    format_item = function(m)
+      return m.name
+    end,
+  }, function(m)
+    apply(m and m.id)
+  end)
+end
+
+-- Sets a setting of the session in view: `value`, else one picked.
 function S.set(op, value)
   local feed = List.need_feed()
   if not feed then
@@ -174,6 +195,11 @@ function S.set(op, value)
   end
   if value and value ~= "" then
     return apply(value)
+  end
+  local st = feed.status or {}
+  local another = (st.agent or "Claude") ~= "Claude"
+  if another and op == "model" then
+    return choose_model(st, apply)
   end
   Ask.choose(settings[op], { prompt = "Titan · " .. op }, apply)
 end

@@ -14,6 +14,11 @@ function L.by_key(key)
   end
 end
 
+-- Who session `key` is with: "Claude", or another agent by its name.
+function L.agent(key)
+  return (L.by_key(key) or {}).agent or "Claude"
+end
+
 -- The sessions whose feed is in a window, as a set of keys.
 function L.shown_keys()
   local shown = {}

@@ -123,6 +123,7 @@ fn verb(action: &str) -> &str {
         "read_pane" => "read a pane",
         "new_split" => "run a command in a new pane",
         "recipe" => "run a recipe",
+        "new_space" => "create a Space",
         a if a.starts_with("browser_") => "use the browser",
         a => a,
     }
@@ -281,6 +282,7 @@ mod tests {
         ItemKind::PermissionRequest(PermissionRequest {
             id: id.into(),
             tool_name: "Bash".into(),
+            tool: "Bash".into(),
             tool_use_id: None,
             summary: None,
             detail,

@@ -57,17 +57,18 @@ function M.state(feed)
   local st = feed.status or {}
   local waiting = feed.pending and feed:pending() or nil
   local item = waiting and waiting.item
+  local who = st.agent or "Claude"
   local state, kind, msg
   if item and type(item.questions) == "table" and #item.questions > 0 then
-    state, kind, msg = "blocked", "question", "Claude asks you"
+    state, kind, msg = "blocked", "question", who .. " asks you"
   elseif item then
-    state, kind, msg = "blocked", "permission", ("%s wants: %s"):format(item.name or "Claude", item.description or item.text or "")
+    state, kind, msg = "blocked", "permission", ("%s wants: %s"):format(item.name or who, item.description or item.text or "")
   elseif st.needs_you then
-    state, msg = "blocked", st.why or "Claude waits on you"
+    state, msg = "blocked", st.why or who .. " waits on you"
   elseif feed.busy and feed:busy() then
     state, msg = "working", (st.state == "working" and st.activity and st.activity ~= "") and st.activity or "working"
   elseif feed.rex_state == "working" or feed.rex_state == "done" then
-    state, msg = "done", "Claude is done"
+    state, msg = "done", who .. " is done"
   else
     state = "idle"
   end

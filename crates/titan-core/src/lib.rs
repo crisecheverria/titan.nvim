@@ -11,6 +11,7 @@ pub mod agentd;
 pub mod board;
 pub mod browser;
 pub use titan_engine::big_model;
+pub mod chrome;
 pub use titan_engine::compact_ahead;
 pub mod config;
 pub mod control;

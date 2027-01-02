@@ -14,71 +14,28 @@
 //! Titan's `initialize` waits for them), its `usage_update` fills the
 //! context ring, and Titan's effort is its `thought_level`.
 
+mod agents;
+mod naming;
+
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-/// The agents Titan runs in claude's place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AcpAgent {
-    /// Google's Antigravity CLI, `agy acp`.
-    Antigravity,
-    /// Pi, `pi --mode rpc`: lean, for local models (`pi.rs`).
-    Pi,
+use naming::{field, named};
+pub use agents::AcpAgent;
+pub use naming::is_known;
+
+/// What a session gives its agent besides the conversation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Given {
+    /// Claude Code's `--mcp-config`: the MCP servers it may use.
+    pub mcp_config: Option<String>,
+    /// What it is told ahead, as Claude's system prompt.
+    pub prompt: Option<String>,
 }
 
-impl AcpAgent {
-    pub const ALL: [AcpAgent; 2] = [AcpAgent::Antigravity, AcpAgent::Pi];
-
-    /// As saved and passed to the bridge.
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Antigravity => "antigravity",
-            Self::Pi => "pi",
-        }
-    }
-
-    pub fn parse(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|a| a.key() == key)
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Antigravity => "Antigravity",
-            Self::Pi => "Pi",
-        }
-    }
-
-    /// The command that serves it on stdio.
-    pub fn command(self) -> &'static str {
-        match self {
-            Self::Antigravity => "agy",
-            Self::Pi => "pi",
-        }
-    }
-
-    /// Its arguments; pi's depend on the session (`pi::arguments`).
-    pub fn arguments(self) -> &'static [&'static str] {
-        match self {
-            Self::Antigravity => &["acp"],
-            Self::Pi => &["--mode", "rpc"],
-        }
-    }
-
-    /// Where its command is installed, looked for as `claude` is.
-    pub fn executable(self) -> Option<PathBuf> {
-        crate::executable::find(self.command(), None)
-    }
-
-    /// What to run once in a terminal to sign in.
-    pub fn sign_in(self) -> &'static str {
-        match self {
-            Self::Antigravity => "agy",
-            Self::Pi => "pi",
-        }
-    }
-}
+/// The message that brings what was said earlier (`Start::history`).
+pub const HISTORY: &str = "titan_history";
 
 /// The flag `titan-mcp` takes to be the bridge.
 pub const BRIDGE_FLAG: &str = "--acp-bridge";
@@ -91,6 +48,7 @@ pub fn bridge_arguments(
     model: Option<&str>,
     effort: Option<&str>,
     permission_mode: &str,
+    given: &Given,
 ) -> Vec<String> {
     let mut args: Vec<String> =
         [BRIDGE_FLAG, "--agent", agent.key(), "--command", command, "--permission-mode", permission_mode].iter().map(|s| s.to_string()).collect();
@@ -102,6 +60,11 @@ pub fn bridge_arguments(
     }
     if let Some(effort) = effort.filter(|e| !e.is_empty()) {
         args.extend(["--effort".into(), effort.into()]);
+    }
+    for (flag, value) in [("--mcp-config", &given.mcp_config), ("--prompt", &given.prompt)] {
+        if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
+            args.extend([flag.into(), value.clone()]);
+        }
     }
     args
 }
@@ -120,6 +83,10 @@ enum Pending {
     Initialize,
     Session { loading: bool },
     Prompt,
+    /// Its sign-in, in the person's browser.
+    SignIn,
+    /// The mode: what it may do without asking.
+    Mode,
     Setting,
 }
 
@@ -142,6 +109,9 @@ pub struct Start {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub permission_mode: Option<String>,
+    pub given: Given,
+    /// Titan has nothing of the conversation it resumes: tell it.
+    pub history: bool,
 }
 
 pub struct Translator {
@@ -151,9 +121,22 @@ pub struct Translator {
     pending: HashMap<i64, Pending>,
     session_id: Option<String>,
     model: Option<String>,
-    /// Replayed history while a session loads: Titan has its own feed.
+    /// Its models, for Titan's menu: `id` and `name`.
+    models: Vec<Value>,
+    /// Replayed history while a session loads: kept for Titan only if it
+    /// asked (`Start::history`), as it mostly has its own feed.
     loading: bool,
+    earlier: Vec<(bool, String)>,
+    /// The next replayed words start a message of their own.
+    apart: bool,
     prompting: bool,
+    /// Settings asked for and not yet answered: no prompt goes before them,
+    /// or it could run in a mode that asks less than the person chose.
+    settling: usize,
+    /// Its browser sign-in, when it says it has one; taken once tried.
+    sign_in: Option<&'static str>,
+    /// What to tell it with the first message, where it takes no system prompt.
+    preface: Option<String>,
     /// Messages from Titan not yet sent: before the session exists, or
     /// while a prompt runs (ACP takes one prompt at a time).
     queued: Vec<Value>,
@@ -182,8 +165,14 @@ impl Translator {
             pending: HashMap::new(),
             session_id: None,
             model: None,
+            models: Vec::new(),
             loading: false,
+            earlier: Vec::new(),
+            apart: false,
             prompting: false,
+            settling: 0,
+            sign_in: None,
+            preface: None,
             queued: Vec::new(),
             text: String::new(),
             thought: String::new(),
@@ -257,7 +246,7 @@ impl Translator {
 
     fn send_queued(&mut self, out: &mut Output) {
         let Some(session) = self.session_id.clone() else { return };
-        if self.prompting || self.queued.is_empty() {
+        if self.prompting || self.settling > 0 || self.queued.is_empty() {
             return;
         }
         let mut message = self.queued.remove(0);
@@ -269,7 +258,10 @@ impl Translator {
         self.prompting = true;
         self.cancelling = false;
         self.last_text.clear();
-        let prompt = prompt_from(&content);
+        let mut prompt = prompt_from(&content);
+        if let Some(preface) = self.preface.take() {
+            prompt.insert(0, json!({"type": "text", "text": preface}));
+        }
         out.to_agent.push(self.request("session/prompt", json!({"sessionId": session, "prompt": prompt}), Pending::Prompt));
     }
 
@@ -305,7 +297,7 @@ impl Translator {
                             self.usage = Some((used, size));
                         }
                     }
-                    _ if self.loading => {}
+                    _ if self.loading => self.replayed(update),
                     _ => self.update(update, &mut out),
                 }
             }
@@ -315,119 +307,233 @@ impl Translator {
         let result = &message["result"];
         let error = message.get("error").filter(|e| !e.is_null());
         match kind {
-            Pending::Initialize => {
-                if let Some(error) = error {
-                    self.fail(&format!("{} didn't start: {}", self.agent.name(), describe(error)), &mut out);
-                    out.finished = true;
-                    return out;
-                }
-                let cwd = self.start.cwd.clone();
-                match self.start.resume.clone() {
-                    Some(resume) => {
-                        self.loading = true;
-                        let params = json!({"sessionId": resume, "cwd": cwd, "mcpServers": []});
-                        out.to_agent.push(self.request("session/load", params, Pending::Session { loading: true }));
-                    }
-                    None => {
-                        let params = json!({"cwd": cwd, "mcpServers": []});
-                        out.to_agent.push(self.request("session/new", params, Pending::Session { loading: false }));
-                    }
-                }
-            }
-            Pending::Session { loading } => {
-                self.loading = false;
-                if let Some(error) = error {
-                    if loading {
-                        // The conversation is gone on the agent's side: start a new one.
-                        let params = json!({"cwd": self.start.cwd, "mcpServers": []});
-                        out.to_agent.push(self.request("session/new", params, Pending::Session { loading: false }));
-                        let said = format!("{} couldn't load the earlier conversation ({}), so this is a new one.", self.agent.name(), describe(error));
-                        out.to_titan.push(self.assistant(json!([{"type": "text", "text": said}])));
-                        return out;
-                    }
-                    let said = sign_in_hint(error, self.agent);
-                    self.fail(&said, &mut out);
-                    out.finished = true;
-                    return out;
-                }
-                self.session_id = result["sessionId"].as_str().map(String::from).or(self.start.resume.clone());
-                self.configure(result, &mut out);
-                let mut init = json!({"type": "system", "subtype": "init", "session_id": self.session_id.clone().unwrap_or_default()});
-                if let Some(model) = &self.model {
-                    init["model"] = json!(model);
-                }
-                out.to_titan.push(init);
-                self.send_queued(&mut out);
-            }
-            Pending::Prompt => {
-                self.flush(&mut out);
-                self.close_tools(&mut out);
-                self.prompting = false;
-                let session = self.session_id.clone().unwrap_or_default();
-                let mut event = json!({"type": "result", "session_id": session, "result": self.last_text});
-                if let Some(error) = error {
-                    let said = format!("{}: {}", self.agent.name(), describe(error));
-                    out.to_titan.push(self.assistant(json!([{"type": "text", "text": said}])));
-                    event["subtype"] = json!("error_during_execution");
-                    event["is_error"] = json!(true);
-                    event["result"] = json!(said);
-                } else {
-                    let subtype = match result["stopReason"].as_str() {
-                        Some("max_tokens" | "max_turn_requests") => "error_max_turns",
-                        Some("refusal") => "error_during_execution",
-                        _ => "success",
-                    };
-                    event["subtype"] = json!(subtype);
-                    event["is_error"] = json!(subtype != "success");
-                }
-                // The context ring's size.
-                if let (Some((_, size)), Some(model)) = (self.usage, &self.model) {
-                    event["modelUsage"] = json!({model.clone(): {"contextWindow": size}});
-                }
-                out.to_titan.push(event);
-                // Titan's initialize, if the agent never listed commands.
-                self.answer_init(&mut out);
-                self.send_queued(&mut out);
-            }
-            Pending::Setting => {}
+            Pending::Initialize => self.initialized(result, error, &mut out),
+            Pending::SignIn => self.signed_in(error, &mut out),
+            Pending::Session { loading } => self.opened(result, error, loading, &mut out),
+            Pending::Prompt => self.answered(result, error, &mut out),
+            Pending::Mode => self.settled(error, &mut out),
+            Pending::Setting => self.settled(None, &mut out),
         }
         out
     }
 
-    /// The model, mode and thinking level Titan asked for, among the agent's.
-    fn configure(&mut self, result: &Value, out: &mut Output) {
-        let Some(session) = self.session_id.clone() else { return };
-        let models = &result["models"];
-        self.model = models["currentModelId"].as_str().map(String::from);
-        if let (Some(wanted), Some(available)) = (self.start.model.clone(), models["availableModels"].as_array())
-            && let Some(found) = match_model(&wanted, available)
-        {
-            if self.model.as_deref() != Some(found.as_str()) {
-                out.to_agent.push(self.request("session/set_model", json!({"sessionId": session, "modelId": found}), Pending::Setting));
-            }
-            self.model = Some(found);
+    /// It runs: its conversation next.
+    fn initialized(&mut self, result: &Value, error: Option<&Value>, out: &mut Output) {
+        if let Some(error) = error {
+            self.fail(&format!("{} didn't start: {}", self.agent.name(), describe(error)), out);
+            out.finished = true;
+            return;
         }
+        let methods = result["authMethods"].as_array();
+        self.sign_in = self.agent.browser_sign_in().filter(|id| methods.is_some_and(|all| all.iter().any(|m| m["id"] == *id)));
+        let resume = self.start.resume.clone();
+        self.open(resume, out);
+    }
+
+    fn signed_in(&mut self, error: Option<&Value>, out: &mut Output) {
+        if let Some(error) = error {
+            self.fail(&format!("You're not signed in to {}: {}. Send your message again to retry.", self.agent.name(), describe(error)), out);
+            out.finished = true;
+            return;
+        }
+        let resume = self.start.resume.clone();
+        self.open(resume, out);
+    }
+
+    /// A setting is in (`error`: the mode was refused); the last one lets
+    /// the messages go.
+    fn settled(&mut self, error: Option<&Value>, out: &mut Output) {
+        self.settling = self.settling.saturating_sub(1);
+        if let Some(error) = error {
+            self.wont_ask(&describe(error), out);
+            return;
+        }
+        self.send_queued(out);
+    }
+
+    /// What was said earlier, as the agent replays it, in pieces.
+    fn replayed(&mut self, update: &Value) {
+        let mine = match update["sessionUpdate"].as_str() {
+            Some("user_message_chunk") => true,
+            Some("agent_message_chunk") => false,
+            Some("tool_call") => {
+                self.apart = true;
+                return;
+            }
+            _ => return,
+        };
+        let Some(mut text) = text_of(&update["content"]).filter(|_| self.start.history) else { return };
+        // What Titan told it ahead of the first message isn't the person's.
+        if let Some(rest) = self.start.given.prompt.as_deref().filter(|_| mine).and_then(|p| text.strip_prefix(p)) {
+            text = rest.trim_start().to_string();
+        }
+        let apart = std::mem::take(&mut self.apart);
+        match self.earlier.last_mut().filter(|(who, _)| *who == mine && !apart) {
+            Some((_, said)) => said.push_str(&text),
+            None => self.earlier.push((mine, text)),
+        }
+    }
+
+    /// Its conversation, or why there is none.
+    fn opened(&mut self, result: &Value, error: Option<&Value>, loading: bool, out: &mut Output) {
+        self.loading = false;
+        if let Some(error) = error {
+            return self.not_opened(error, loading, out);
+        }
+        self.session_id = result["sessionId"].as_str().map(String::from).or(self.start.resume.clone());
+        if !self.configure(result, out) {
+            return;
+        }
+        let mut init = json!({"type": "system", "subtype": "init", "session_id": self.session_id.clone().unwrap_or_default()});
+        if let Some(model) = &self.model {
+            init["model"] = json!(model);
+        }
+        init["models"] = json!(self.models);
+        let earlier: Vec<_> = std::mem::take(&mut self.earlier).into_iter().filter(|(_, text)| !text.trim().is_empty()).collect();
+        if !earlier.is_empty() {
+            out.to_titan.push(json!({"type": "system", "subtype": HISTORY, "messages": earlier}));
+        }
+        out.to_titan.push(init);
+        self.send_queued(out);
+    }
+
+    /// Signed out, the conversation gone, or no way to start one.
+    fn not_opened(&mut self, error: &Value, loading: bool, out: &mut Output) {
+        if signed_out(error)
+            && let Some(method) = self.sign_in.take()
+        {
+            let said = format!("Sign in to {} in the browser window that opens. Your message goes once you have.", self.agent.name());
+            out.to_titan.push(self.assistant(json!([{"type": "text", "text": said}])));
+            out.to_agent.push(self.request("authenticate", json!({"methodId": method}), Pending::SignIn));
+            return;
+        }
+        if loading && !signed_out(error) {
+            // The conversation is gone on the agent's side: start a new one.
+            self.open(None, out);
+            let said = format!("{} couldn't load the earlier conversation ({}), so this is a new one.", self.agent.name(), describe(error));
+            out.to_titan.push(self.assistant(json!([{"type": "text", "text": said}])));
+            return;
+        }
+        let said = sign_in_hint(error, self.agent);
+        self.fail(&said, out);
+        out.finished = true;
+        return;
+    }
+
+    /// A turn ended.
+    fn answered(&mut self, result: &Value, error: Option<&Value>, out: &mut Output) {
+        self.flush(out);
+        self.close_tools(out);
+        self.prompting = false;
+        let session = self.session_id.clone().unwrap_or_default();
+        let mut event = json!({"type": "result", "session_id": session, "result": self.last_text});
+        if let Some(error) = error {
+            let said = format!("{}: {}", self.agent.name(), describe(error));
+            out.to_titan.push(self.assistant(json!([{"type": "text", "text": said}])));
+            event["subtype"] = json!("error_during_execution");
+            event["is_error"] = json!(true);
+            event["result"] = json!(said);
+        } else {
+            let subtype = match result["stopReason"].as_str() {
+                Some("max_tokens" | "max_turn_requests") => "error_max_turns",
+                Some("refusal") => "error_during_execution",
+                _ => "success",
+            };
+            event["subtype"] = json!(subtype);
+            event["is_error"] = json!(subtype != "success");
+        }
+        // The context ring's size.
+        if let (Some((_, size)), Some(model)) = (self.usage, &self.model) {
+            event["modelUsage"] = json!({model.clone(): {"contextWindow": size}});
+        }
+        out.to_titan.push(event);
+        // Titan's initialize, if the agent never listed commands.
+        self.answer_init(out);
+        self.send_queued(out);
+    }
+
+    /// Its conversation `resume`, or a new one: with the servers it may use
+    /// and what it is told ahead.
+    fn open(&mut self, resume: Option<String>, out: &mut Output) {
+        let given = &self.start.given;
+        let mut params = json!({"cwd": self.start.cwd, "mcpServers": servers(given.mcp_config.as_deref())});
+        match (self.agent, given.prompt.clone()) {
+            (AcpAgent::Antigravity, Some(prompt)) => params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": prompt}}}),
+            // It takes no system prompt: said ahead of a new conversation's first message.
+            (_, prompt) => self.preface = prompt.filter(|_| resume.is_none()),
+        }
+        self.loading = resume.is_some();
+        let (method, loading) = match resume {
+            Some(id) => {
+                params["sessionId"] = json!(id);
+                ("session/load", true)
+            }
+            None => ("session/new", false),
+        };
+        out.to_agent.push(self.request(method, params, Pending::Session { loading }));
+    }
+
+    /// The mode the person chose can't be had: nothing runs in another.
+    fn wont_ask(&mut self, why: &str, out: &mut Output) {
+        self.fail(&format!("{} couldn't be set to ask as you chose ({why}), so it wasn't started.", self.agent.name()), out);
+        out.finished = true;
+    }
+
+    fn set(&mut self, method: &str, params: Value, kind: Pending, out: &mut Output) {
+        self.settling += 1;
+        out.to_agent.push(self.request(method, params, kind));
+    }
+
+    /// The model, mode and thinking level Titan asked for, among the
+    /// agent's. False: it has no mode that asks as the person chose.
+    fn configure(&mut self, result: &Value, out: &mut Output) -> bool {
+        let Some(session) = self.session_id.clone() else { return true };
+        self.configure_model(&session, result, out);
         let modes = &result["modes"];
-        if let Some(available) = modes["availableModes"].as_array() {
+        if let Some(available) = modes["availableModes"].as_array().filter(|a| !a.is_empty()) {
             let ids: Vec<&str> = available.iter().filter_map(|m| m["id"].as_str()).collect();
-            if let Some(mode) = mode_for(self.start.permission_mode.as_deref(), &ids)
-                && Some(mode) != modes["currentModeId"].as_str()
-            {
-                out.to_agent.push(self.request("session/set_mode", json!({"sessionId": session, "modeId": mode}), Pending::Setting));
+            let Some(mode) = mode_for(self.start.permission_mode.as_deref(), &ids) else {
+                self.wont_ask("it has no such mode", out);
+                return false;
+            };
+            if Some(mode) != modes["currentModeId"].as_str() {
+                self.set("session/set_mode", json!({"sessionId": session, "modeId": mode}), Pending::Mode, out);
             }
         }
         // Titan's effort, as the agent's thinking level when it has one.
         if let Some(effort) = self.start.effort.clone()
-            && let Some(option) = result["configOptions"].as_array().and_then(|o| o.iter().find(|o| o["id"] == "thought_level" || o["category"] == "thought_level"))
+            && let Some(option) = config_option(result, "thought_level")
         {
             let values: Vec<&str> = option["options"].as_array().map(|o| o.iter().filter_map(|v| v["value"].as_str()).collect()).unwrap_or_default();
             if let Some(level) = level_for(&effort, &values)
                 && Some(level) != option["currentValue"].as_str()
             {
-                let params = json!({"sessionId": session, "configId": option["id"], "value": level});
-                out.to_agent.push(self.request("session/set_config_option", params, Pending::Setting));
+                self.set("session/set_config_option", json!({"sessionId": session, "configId": option["id"], "value": level}), Pending::Setting, out);
             }
         }
+        true
+    }
+
+    /// Its models are a list of their own (agy), or one of its options (Mistral).
+    fn configure_model(&mut self, session: &str, result: &Value, out: &mut Output) {
+        let models = &result["models"];
+        let option = config_option(result, "model").filter(|_| models.is_null());
+        let current = option.map_or(&models["currentModelId"], |o| &o["currentValue"]);
+        self.model = current.as_str().map(String::from);
+        let available: Vec<Value> = match option {
+            Some(o) => o["options"].as_array().into_iter().flatten().map(|m| json!({"modelId": m["value"], "name": m["name"]})).collect(),
+            None => models["availableModels"].as_array().cloned().unwrap_or_default(),
+        };
+        let named = |m: &Value| json!({"id": m["modelId"], "name": m["name"].as_str().or(m["modelId"].as_str())});
+        self.models = available.iter().filter(|m| m["modelId"].is_string()).map(named).collect();
+        let Some(found) = self.start.model.as_deref().and_then(|wanted| match_model(wanted, &available)) else { return };
+        if self.model.as_deref() != Some(found.as_str()) {
+            match option {
+                Some(o) => self.set("session/set_config_option", json!({"sessionId": session, "configId": o["id"], "value": found}), Pending::Setting, out),
+                None => self.set("session/set_model", json!({"sessionId": session, "modelId": found}), Pending::Setting, out),
+            }
+        }
+        self.model = Some(found);
     }
 
     fn take_commands(&mut self, update: &Value, out: &mut Output) {
@@ -554,73 +660,7 @@ impl Translator {
         let diff = contents.iter().find(|c| c["type"] == "diff");
         // Named once, when first seen: the feed has drawn it by the next update.
         if !tool.shown {
-            let title = tool.title.clone();
-            match call["kind"].as_str().unwrap_or("") {
-                "execute" => {
-                    let command = field(raw, &["command", "CommandLine", "cmd"])
-                        .or_else(|| raw["command"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")))
-                        .unwrap_or_else(|| title.clone());
-                    // agy says what it is for in toolSummary.
-                    let description = field(raw, &["description", "toolSummary"]).unwrap_or_else(|| title.clone());
-                    tool.name = "Bash".into();
-                    tool.input = json!({"command": command, "description": description});
-                }
-                "edit" => {
-                    let file = diff.and_then(|d| d["path"].as_str()).map(String::from).or(path.clone()).unwrap_or_else(|| title.clone());
-                    match diff.and_then(|d| d["newText"].as_str()) {
-                        Some(new) => {
-                            let old = diff.and_then(|d| d["oldText"].as_str()).unwrap_or("");
-                            if old.is_empty() {
-                                tool.name = "Write".into();
-                                tool.input = json!({"file_path": file, "content": new});
-                            } else {
-                                tool.name = "Edit".into();
-                                tool.input = json!({"file_path": file, "old_string": old, "new_string": new});
-                            }
-                        }
-                        // No diff yet (agy sends it later): its own words for the change.
-                        None => match (field(raw, &["old_string", "Target", "TargetContent"]), field(raw, &["new_string", "Replacement", "ReplacementContent"])) {
-                            (Some(old), Some(new)) => {
-                                tool.name = "Edit".into();
-                                tool.input = json!({"file_path": file, "old_string": old, "new_string": new});
-                            }
-                            _ => match field(raw, &["content", "CodeContent", "Content"]) {
-                                Some(content) => {
-                                    tool.name = "Write".into();
-                                    tool.input = json!({"file_path": file, "content": content});
-                                }
-                                None => {
-                                    tool.name = "Edit".into();
-                                    tool.input = json!({"file_path": file});
-                                }
-                            },
-                        },
-                    }
-                }
-                "read" => {
-                    tool.name = "Read".into();
-                    tool.input = json!({"file_path": path.clone().unwrap_or_else(|| title.clone())});
-                }
-                "search" => {
-                    let pattern = raw["pattern"].as_str().or(raw["query"].as_str()).map(String::from).unwrap_or_else(|| title.clone());
-                    tool.name = "Grep".into();
-                    tool.input = json!({"pattern": pattern, "path": path.clone().unwrap_or_default()});
-                }
-                "fetch" => {
-                    tool.name = "WebFetch".into();
-                    tool.input = json!({"url": raw["url"].as_str().map(String::from).unwrap_or_else(|| title.clone())});
-                }
-                kind => {
-                    tool.name = if !title.is_empty() {
-                        title.clone()
-                    } else if kind.is_empty() {
-                        "Tool".into()
-                    } else {
-                        capitalized(kind)
-                    };
-                    tool.input = if raw.is_object() { raw.clone() } else { json!({}) };
-                }
-            }
+            (tool.name, tool.input) = named(call, &tool.title, path, diff);
         }
         // What it found or printed, for the result.
         let said: Vec<String> = contents.iter().filter(|c| c["type"] == "content").filter_map(|c| text_of(&c["content"])).collect();
@@ -735,23 +775,26 @@ impl Translator {
 
 // MARK: - Helpers
 
+/// Claude Code's `--mcp-config` as ACP's `mcpServers`: the ones run as a command.
+fn servers(config: Option<&str>) -> Vec<Value> {
+    let config: Value = config.and_then(|c| serde_json::from_str(c).ok()).unwrap_or_default();
+    let pairs = |v: &Value| -> Vec<Value> { v.as_object().into_iter().flatten().map(|(k, v)| json!({"name": k, "value": v})).collect() };
+    let all = config["mcpServers"].as_object().into_iter().flatten();
+    all.filter(|(_, s)| s["command"].is_string())
+        .map(|(name, s)| json!({"name": name, "command": s["command"], "args": s["args"].as_array().cloned().unwrap_or_default(), "env": pairs(&s["env"])}))
+        .collect()
+}
+
+fn config_option<'a>(result: &'a Value, category: &str) -> Option<&'a Value> {
+    result["configOptions"].as_array()?.iter().find(|o| o["id"] == category || o["category"] == category)
+}
+
 fn success(id: &str, response: Value) -> Value {
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": response}})
 }
 
 fn delta(event: Value) -> Value {
     json!({"type": "stream_event", "event": event})
-}
-
-/// The first of these keys that holds text: agents name the same input
-/// differently (`file_path`, agy's `Path`).
-fn field(raw: &Value, keys: &[&str]) -> Option<String> {
-    keys.iter().find_map(|k| raw[*k].as_str()).map(String::from)
-}
-
-fn capitalized(word: &str) -> String {
-    let mut chars = word.chars();
-    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 /// Titan's message content (Claude's blocks) as an ACP prompt.
@@ -811,13 +854,15 @@ fn match_model(wanted: &str, models: &[Value]) -> Option<String> {
 
 /// Titan's permission mode (Claude Code's flag) as one of the agent's modes.
 fn mode_for<'a>(flag: Option<&str>, available: &[&'a str]) -> Option<&'a str> {
+    // agy's `auto` and Mistral's `smart-approve` ask before what can't be
+    // undone, as Titan's Auto does. Mistral's `auto-approve` asks nothing:
+    // only YOLO is that. Each falls back to one that asks more, never less.
     let candidates: &[&str] = match flag {
-        Some("acceptEdits") => &["accept-edits", "acceptEdits", "auto_edit", "autoEdit"],
-        Some("plan") => &["plan"],
-        // Antigravity's Auto asks before what can't be undone, as Titan's does.
-        Some("auto") => &["auto", "default"],
-        Some("bypassPermissions") => &["yolo", "bypassPermissions", "auto"],
-        _ => &["default"],
+        Some("acceptEdits") => &["accept-edits", "acceptEdits", "auto_edit", "autoEdit", "default", "ask"],
+        Some("plan") => &["plan", "default", "ask"],
+        Some("auto") => &["auto", "smart-approve", "accept-edits", "default", "ask"],
+        Some("bypassPermissions") => &["yolo", "bypassPermissions", "auto-approve", "auto", "default", "ask"],
+        _ => &["default", "ask"],
     };
     candidates.iter().find_map(|c| available.iter().find(|a| *a == c).copied())
 }
@@ -840,9 +885,15 @@ fn describe(error: &Value) -> String {
     }
 }
 
+/// ACP's "sign in first" (-32000), however it is worded.
+fn signed_out(error: &Value) -> bool {
+    let said = describe(error).to_lowercase();
+    said.contains("auth") || said.contains("sign in") || said.contains("signed in")
+}
+
 fn sign_in_hint(error: &Value, agent: AcpAgent) -> String {
     let said = describe(error);
-    if said.to_lowercase().contains("auth") {
+    if signed_out(error) {
         return format!("{} isn't signed in. Run `{}` once in a terminal to sign in, then send your message again.", agent.name(), agent.sign_in());
     }
     format!("{} couldn't start a conversation: {said}", agent.name())
@@ -879,6 +930,97 @@ mod tests {
                 "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}, {"value": "xhigh"}]}]}})
     }
 
+    fn answered(id: i64) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "result": {}})
+    }
+
+    /// What `vibe-acp` 3.2.10 answered to session/new.
+    fn mistral_session() -> Value {
+        json!({"jsonrpc": "2.0", "id": 2, "result": {
+            "sessionId": "m1",
+            "modes": {"currentModeId": "accept-edits", "availableModes": [{"id": "ask"}, {"id": "accept-edits"}, {"id": "auto-approve"}]},
+            "configOptions": [
+                {"id": "mode", "category": "mode", "currentValue": "accept-edits", "options": [{"value": "ask"}]},
+                {"id": "model", "category": "model", "currentValue": "mistral-large-4-0", "options": [{"value": "mistral-large-4-0", "name": "Mistral Large 4"}, {"value": "small", "name": "Mistral Small"}]},
+                {"id": "thinking", "category": "thought_level", "currentValue": "high", "options": [{"value": "low"}, {"value": "high"}]}]}})
+    }
+
+    fn mistral(mode: &str) -> Translator {
+        let given = Given { mcp_config: Some(r#"{"mcpServers":{"titan":{"type":"stdio","command":"/bin/titan-mcp","args":["--standalone"],"env":{"A":"b"}},"web":{"url":"http://x"}}}"#.into()), prompt: Some("You are Benji.".into()) };
+        let mut t = Translator::new(AcpAgent::Mistral, Start { cwd: "/p".into(), permission_mode: Some(mode.into()), given, ..Default::default() });
+        t.start();
+        t
+    }
+
+    #[test]
+    fn mistral_asks_before_it_edits_though_it_starts_not_to() {
+        let mut t = mistral("default");
+        t.from_titan(&user("hi"));
+        let opened = t.from_agent(&answered(1));
+        assert_eq!(opened.to_agent[0]["params"]["mcpServers"], json!([{"name": "titan", "command": "/bin/titan-mcp", "args": ["--standalone"], "env": [{"name": "A", "value": "b"}]}]));
+        let started = t.from_agent(&mistral_session());
+        assert_eq!(methods(&started), ["session/set_mode"], "the message waits for it");
+        assert_eq!(started.to_agent[0]["params"]["modeId"], "ask");
+        assert_eq!(started.to_titan[0]["model"], "mistral-large-4-0");
+        let prompt = t.from_agent(&answered(3));
+        let said: Vec<&str> = prompt.to_agent[0]["params"]["prompt"].as_array().unwrap().iter().filter_map(|b| b["text"].as_str()).collect();
+        assert_eq!(said, ["You are Benji.", "hi"], "it takes no system prompt");
+        assert_eq!(prompt.to_titan[0]["message"]["content"][0]["text"], "hi", "the person's words are shown alone");
+
+        let mut refused = mistral("default");
+        refused.from_titan(&user("hi"));
+        refused.from_agent(&answered(1));
+        refused.from_agent(&mistral_session());
+        let out = refused.from_agent(&json!({"jsonrpc": "2.0", "id": 3, "error": {"code": -32603, "message": "no"}}));
+        assert!(out.finished && out.to_agent.is_empty(), "nothing runs in a mode that asks less");
+    }
+
+    #[test]
+    fn a_resumed_conversation_is_told_once_asked_for() {
+        for history in [true, false] {
+            let mut t = mistral("default");
+            t.start.resume = Some("m1".into());
+            t.start.history = history;
+            assert_eq!(methods(&t.from_agent(&answered(1))), ["session/load"]);
+            let mut said = |kind: &str, text: &str| t.from_agent(&json!({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}}}));
+            said("user_message_chunk", "You are Benji.");
+            said("user_message_chunk", "hi");
+            said("agent_message_chunk", "Hel");
+            said("agent_message_chunk", "lo");
+            said("tool_call", "");
+            said("agent_message_chunk", "Done");
+            let opened = t.from_agent(&mistral_session());
+            let told = opened.to_titan.iter().find(|m| m["subtype"] == HISTORY).map(|m| m["messages"].clone());
+            assert_eq!(told, history.then(|| json!([[true, "hi"], [false, "Hello"], [false, "Done"]])));
+            let init = opened.to_titan.iter().find(|m| m["subtype"] == "init").unwrap();
+            assert_eq!(init["models"][1], json!({"id": "small", "name": "Mistral Small"}));
+        }
+    }
+
+    #[test]
+    fn a_mode_falls_back_to_one_that_asks_more() {
+        let mistral = ["ask", "accept-edits", "auto-approve"];
+        assert_eq!(mode_for(Some("default"), &mistral), Some("ask"));
+        assert_eq!(mode_for(Some("auto"), &mistral), Some("accept-edits"));
+        assert_eq!(mode_for(Some("auto"), &["ask", "smart-approve", "auto-approve"]), Some("smart-approve"));
+        assert_eq!(mode_for(Some("bypassPermissions"), &mistral), Some("auto-approve"));
+        assert_eq!(mode_for(Some("default"), &["auto-approve"]), None);
+    }
+
+    #[test]
+    fn signing_in_happens_in_the_browser_once() {
+        let mut t = mistral("default");
+        t.from_titan(&user("hi"));
+        t.from_agent(&json!({"jsonrpc": "2.0", "id": 1, "result": {"authMethods": [{"id": "browser-auth"}]}}));
+        let signed_out = |id: i64| json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "Sign in to Mistral to continue.", "data": null}});
+        let asked = t.from_agent(&signed_out(2));
+        assert_eq!((methods(&asked), asked.finished), (vec!["authenticate".to_string()], false));
+        assert_eq!(asked.to_agent[0]["params"]["methodId"], "browser-auth");
+        assert_eq!(methods(&t.from_agent(&answered(3))), ["session/new"]);
+        let still = t.from_agent(&signed_out(4));
+        assert!(still.finished && still.to_agent.is_empty(), "not asked over and over");
+    }
+
     fn methods(out: &Output) -> Vec<String> {
         out.to_agent.iter().filter_map(|m| m["method"].as_str().map(String::from)).collect()
     }
@@ -900,14 +1042,16 @@ mod tests {
         assert_eq!(started.to_agent[0]["params"]["cwd"], "/tmp/p");
 
         let session = t.from_agent(&session_new());
-        assert_eq!(methods(&session), ["session/set_model", "session/set_mode", "session/set_config_option", "session/prompt"]);
+        assert_eq!(methods(&session), ["session/set_model", "session/set_mode", "session/set_config_option"]);
         assert_eq!(session.to_agent[0]["params"]["modelId"], "gemini-4-hydrogen-low");
         assert_eq!(session.to_agent[1]["params"]["modeId"], "auto");
         assert_eq!(session.to_agent[2]["params"]["value"], "xhigh");
-        assert_eq!(session.to_agent[3]["params"]["prompt"][0]["text"], "hi");
         assert_eq!(session.to_titan[0]["subtype"], "init");
         assert_eq!(session.to_titan[0]["model"], "gemini-4-hydrogen-low");
-        assert_eq!(session.to_titan[1]["isReplay"], true, "the message is echoed as it is taken in");
+        assert!(t.from_agent(&answered(3)).to_agent.is_empty() && t.from_agent(&answered(4)).to_agent.is_empty(), "no prompt before every setting is in");
+        let settled = t.from_agent(&answered(5));
+        assert_eq!(settled.to_agent[0]["params"]["prompt"][0]["text"], "hi");
+        assert_eq!(settled.to_titan[0]["isReplay"], true, "the message is echoed as it is taken in");
 
         let commands = t.from_agent(&json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
             "sessionUpdate": "available_commands_update", "availableCommands": [{"name": "goal", "description": "Run until done"}]}}}));
@@ -1019,7 +1163,7 @@ mod tests {
         assert_eq!(match_model("Neon", &[json!({"modelId": "gemini-4-neon", "name": "Gemini 4 Neon"})]).as_deref(), Some("gemini-4-neon"));
         assert!(is_claude_model("opus") && is_claude_model("claude-opus-5-5") && !is_claude_model("gemini-4-neon"));
         assert_eq!(
-            bridge_arguments(AcpAgent::Antigravity, "/x/agy", Some("r1"), None, Some("high"), "auto"),
+            bridge_arguments(AcpAgent::Antigravity, "/x/agy", Some("r1"), None, Some("high"), "auto", &Given::default()),
             ["--acp-bridge", "--agent", "antigravity", "--command", "/x/agy", "--permission-mode", "auto", "--resume", "r1", "--effort", "high"]
         );
         assert_eq!(AcpAgent::parse("antigravity"), Some(AcpAgent::Antigravity));

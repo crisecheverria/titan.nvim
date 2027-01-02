@@ -2,9 +2,10 @@
 --
 --   :Titan               the session list (needs you first, then news)
 --   :Titan new [dir]     a new session in dir; without one, asks which folder
+--   :Titan antigravity [dir], :Titan mistral [dir]  the same with another agent than Claude
 --   :Titan next          the next session that needs you or has news
 --   :Titan end           end the session in view
---   :Titan model [m]     the model of the session in view (fable, opus, sonnet, haiku)
+--   :Titan model [m]     the model of the session in view (fable, opus, sonnet, haiku; another agent's own)
 --   :Titan effort [e]    its effort (low, medium, high, xhigh, max)
 --   :Titan mode [m]      its permission mode (manual, acceptEdits, auto, bypassPermissions)
 --   :Titan export        the conversation in view as Markdown, in a buffer to :w

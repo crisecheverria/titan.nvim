@@ -34,6 +34,7 @@ pub fn reads_outside(tool: &str) -> bool {
     matches!(tool, "WebFetch" | "WebSearch")
         || tool.starts_with("mcp__titan__browser_")
         || tool.starts_with("mcp__chrome-devtools__")
+        || tool.starts_with("mcp__benji-chrome__")
         || tool.starts_with("mcp__claude-in-chrome__")
         || tool.starts_with("mcp__claude_ai_Gmail__")
 }

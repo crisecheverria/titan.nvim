@@ -109,6 +109,15 @@ pub fn needs_you(s: &AgentSession) -> bool {
     matches!(s.state, AgentState::Blocked(_)) || s.pending_request().is_some()
 }
 
+/// The session's model, as its agent names it to people. Another agent's
+/// is never the one Claude's settings choose.
+pub fn model(s: &AgentSession) -> Option<&str> {
+    match s.acp {
+        None => s.display_model(),
+        Some(_) => s.model.as_deref().or(s.model_choice.as_deref()).map(|m| s.model_name(m)),
+    }
+}
+
 pub fn status(s: &AgentSession) -> Value {
     let (state, why) = state(&s.state);
     json!({
@@ -117,7 +126,10 @@ pub fn status(s: &AgentSession) -> Value {
         "needs_you": needs_you(s),
         "activity": s.activity,
         "title": s.title,
-        "model": s.display_model(),
+        "agent": s.agent_name(),
+        "model": model(s),
+        // Another agent's own, to pick from; none for Claude, whose are known.
+        "models": s.acp_models.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>(),
         "effort": s.effort().map(|e| e.as_str()),
         "mode": s.permission_mode.flag(),
         "cost": s.cost_usd,

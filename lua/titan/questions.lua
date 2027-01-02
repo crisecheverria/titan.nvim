@@ -8,6 +8,7 @@
 -- One with no options is typed. Leaving any of them answers nothing: the
 -- question stays open in the feed.
 
+local List = require("titan.list")
 local View = require("titan.view")
 local own_ui = require("titan.own_ui")
 
@@ -99,8 +100,8 @@ end
 -- `questions` in full, as Markdown: each one with every option and its
 -- whole description. Under neorex it's shown in the session's mddog pane
 -- while they're asked, since Rex's palette cuts long lines.
-function Q.markdown(questions)
-  local out = { "## Claude asks" }
+function Q.markdown(questions, who)
+  local out = { "## " .. (who or "Claude") .. " asks" }
   for _, q in ipairs(questions) do
     local head = (q.header or "") ~= "" and ("**" .. q.header .. "** · ") or ""
     out[#out + 1] = head .. (q.question or "") .. (q.multi and " *(pick any)*" or "")
@@ -119,7 +120,7 @@ end
 -- pane shows the questions in full meanwhile.
 function Q.ask(questions, done, key)
   if key and View.on() then
-    View.question(key, Q.markdown(questions))
+    View.question(key, Q.markdown(questions, List.agent(key)))
     local finish = done
     done = function(answers)
       View.question(key, nil)

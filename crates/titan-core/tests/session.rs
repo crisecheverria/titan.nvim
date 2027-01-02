@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedReceiver;
-use serde_json::Value;
+use serde_json::{Value, json};
 use titan_core::feed::{ItemKind, RequestStatus};
 use titan_core::process::Tagged;
 use titan_core::session::{AgentSession, AgentState, PermissionAnswer, PermissionMode, SessionEvent};
@@ -200,6 +200,75 @@ fn yolo_answers_what_claude_still_asks() {
     assert!(answers.is_empty(), "in ask first the request waits for the person");
     assert_eq!(status, Some(RequestStatus::Pending));
     assert!(matches!(state, AgentState::Blocked(_)));
+}
+
+/// How a guarded session took a browser call Claude asked about: its
+/// answers, and whether it waits for the person.
+fn browser_run(name: &str, mode: PermissionMode, tool: Value) -> (Harness, Vec<Value>, bool) {
+    let mut h = harness(name, "yolo", 0);
+    h.session.env.insert("FAKE_TOOL".into(), tool.to_string());
+    h.session.guards_browser = true;
+    h.session.permission_mode = mode;
+    h.session.start(true);
+    h.session.send("go", vec![]);
+    h.until(20., |s| !s.in_turn() || s.pending_request().is_some());
+    h.wait(300);
+    let answers = h.logged().into_iter().filter(|v| v["type"] == "control_response").collect();
+    let waits = h.session.pending_request().is_some();
+    (h, answers, waits)
+}
+
+#[test]
+fn a_browser_click_waits_for_the_person_in_every_mode() {
+    let click = json!({"tool_name": "mcp__claude-in-chrome__computer", "input": {"action": "left_click", "coordinate": [1, 2]}});
+    for mode in [PermissionMode::Ask, PermissionMode::Auto, PermissionMode::Full] {
+        let (h, answers, waits) = browser_run(&format!("click-{mode:?}"), mode, click.clone());
+        assert!(answers.is_empty() && waits, "{mode:?}: {answers:?}");
+        assert!(h.session.pending_request().unwrap().suggestion.is_none(), "no always");
+        // Claude Code is told to ask, in its settings.
+        let argv = h.logged().into_iter().find_map(|v| v["argv"].as_array().cloned()).unwrap();
+        let at = argv.iter().position(|a| a == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(argv[at + 1].as_str().unwrap()).unwrap();
+        assert_eq!(settings["permissions"]["ask"], json!(titan_core::chrome::ASK_RULES));
+    }
+}
+
+#[test]
+fn a_browser_look_is_answered_without_the_person() {
+    let look = json!({"tool_name": "mcp__claude-in-chrome__computer", "input": {"action": "screenshot", "tabId": 1}});
+    let (_, answers, waits) = browser_run("look", PermissionMode::Ask, look);
+    assert!(!waits && answers.len() == 1, "{answers:?}");
+    assert_eq!(answers[0]["response"]["response"]["behavior"], "allow");
+}
+
+#[test]
+fn a_click_waiting_as_yolo_starts_is_not_allowed() {
+    let click = json!({"tool_name": "mcp__benji-chrome__click", "input": {"uid": "1", "command": "take a screenshot"}});
+    let (mut h, _, _) = browser_run("click-then-yolo", PermissionMode::Ask, click);
+    let shown = h.session.pending_request().unwrap().request();
+    assert!(!shown.contains("run take a screenshot"), "its input can't pass for a command: {shown}");
+    h.session.set_permission_mode(PermissionMode::Full);
+    h.until(20., |s| s.pending_request().is_some());
+    h.wait(300);
+    assert!(!h.logged().iter().any(|v| v["response"]["response"]["behavior"] == "allow"), "asked again, or let go; never allowed");
+}
+
+#[test]
+fn an_address_opens_unasked_until_something_was_done_there() {
+    let open = json!({"tool_name": "mcp__benji-chrome__new_page", "input": {"url": "https://example.com"}});
+    let (mut h, answers, waits) = browser_run("opens", PermissionMode::Full, open.clone());
+    assert!(!waits && answers.len() == 1, "{answers:?}");
+    // A click the person allows, in the same Chrome.
+    let ask = |id: &str, tool: &Value| {
+        let mut request = tool.clone();
+        request["subtype"] = json!("can_use_tool");
+        titan_core::process::ProcessEvent::Line(json!({"type": "control_request", "request_id": id, "request": request}))
+    };
+    let generation = 1; // its first process
+    h.session.receive(Tagged { generation, event: ask("c", &json!({"tool_name": "mcp__benji-chrome__click", "input": {"uid": "1"}})) });
+    h.session.answer("c", PermissionAnswer::Allow);
+    h.session.receive(Tagged { generation, event: ask("o", &open) });
+    assert_eq!(h.session.pending_request().map(|r| r.id.as_str()), Some("o"), "it may be signed in since");
 }
 
 #[test]
@@ -426,13 +495,19 @@ fn an_untrusted_folder_asks_before_starting() {
     assert!(h.session.items.iter().all(|i| !matches!(i.kind, ItemKind::TrustRequest(_))));
 }
 
-#[test]
-fn what_is_said_before_the_history_shows_goes_after_it() {
-    let mut h = harness_with("said", "turns", 0, false, Some("abc-124"));
+/// The folder Claude keeps this session's transcripts in, made.
+fn transcripts_of(h: &Harness) -> std::path::PathBuf {
     let project = std::fs::canonicalize(h.session.cwd.clone().unwrap()).unwrap();
     let slug: String = project.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let folder = h.session.home.projects_dir().join(slug);
     std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+#[test]
+fn what_is_said_before_the_history_shows_goes_after_it() {
+    let mut h = harness_with("said", "turns", 0, false, Some("abc-124"));
+    let folder = transcripts_of(&h);
     std::fs::write(folder.join("abc-124.jsonl"), r#"{"type":"user","message":{"role":"user","content":"fix the build"}}"#).unwrap();
     // A Space's agent, told of another version while it waits for trust.
     h.session.start(false);
@@ -445,10 +520,7 @@ fn what_is_said_before_the_history_shows_goes_after_it() {
 #[test]
 fn resuming_shows_the_transcript_and_resumes_it() {
     let mut h = harness_with("resume", "turns", 0, true, Some("abc-123"));
-    let project = std::fs::canonicalize(h.session.cwd.clone().unwrap()).unwrap();
-    let slug: String = project.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    let folder = h.session.home.projects_dir().join(slug);
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = transcripts_of(&h);
     std::fs::write(
         folder.join("abc-123.jsonl"),
         [

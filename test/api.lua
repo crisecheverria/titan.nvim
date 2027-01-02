@@ -55,7 +55,7 @@ C.request = function() end
 
 local subs = vim.fn.getcompletion("Titan ", "cmdline")
 want = [[
-  board browse build close commands continue copy effort end export inbox mcp mode model
+  antigravity board browse build close commands continue copy effort end export inbox mcp mistral mode model
   new next note read rename restart share side space spaces stats tools workers
   workflows
 ]]

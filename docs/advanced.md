@@ -85,9 +85,10 @@ require("titan").setup({ cmd = { "/path/to/titand" } })
 |---|---|
 | `:Titan` | The session list, in columns: those that need you first (⚑), then your Spaces by number (named and marked as in the Spaces strip; picking one goes to its tab page), then those with news (●), then the newest, and last the sessions of Spaces you deleted, marked "Space deleted". A worktree shows as `project · branch`. Opening a session puts its feed and prompt in the session's folder, so file links, `:!git` and the statusline there match it: only those two buffers on Neovim 0.13 (`:bcd`), the whole tab before (`:tcd`). `follow_folder = "tab"` always moves the tab; `false` turns it off |
 | `:Titan new [dir]` | Starts a new session in `dir`; without one, asks which folder (Neovim's, to start with) |
+| `:Titan antigravity [dir]`, `:Titan mistral [dir]` | The same with Google's Antigravity (`agy`) or Mistral's Vibe (`vibe-acp`) instead of Claude, once it is installed and signed in |
 | `:Titan next` | Opens the next session that needs you or has news |
 | `:Titan rename [title]` | Renames the session in view, or asks for the new name |
-| `:Titan model [name]` | Sets the model of the session in view: fable, opus, sonnet, haiku (or picks one) |
+| `:Titan model [name]` | Sets the model of the session in view: fable, opus, sonnet, haiku (or picks one); another agent's own models, once it has started |
 | `:Titan effort [level]` | Sets its effort: low, medium, high, xhigh, max |
 | `:Titan mode [mode]` | Sets its permission mode: manual, acceptEdits, auto, bypassPermissions |
 | `:Titan export` | Opens the conversation in view as Markdown in a new tab; `:w` saves it |

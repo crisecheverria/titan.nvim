@@ -20,12 +20,13 @@ end
 
 -- Takes the person to what is waiting, and for a question asks it.
 function F:to_pending(b, row)
+  local who = (self.status or {}).agent or "Claude"
   local win = vim.fn.win_findbuf(self.buf)[1]
   if not win and View.panes[self.key] then
     -- Under neorex the session's pane is mddog: what waits is at its end.
     View.to_end(self.key)
     if not Items.is_question(b.item) then
-      return vim.notify("Titan: what Claude wants is at the end of the session's pane: <M-a> allow · <M-A> always · <M-d> deny")
+      return vim.notify("Titan: what " .. who .. " wants is at the end of the session's pane: <M-a> allow · <M-A> always · <M-d> deny")
     end
   end
   if win then
@@ -34,12 +35,12 @@ function F:to_pending(b, row)
     vim.api.nvim_win_set_cursor(win, { row + 1 + (Items.render(b.item, false)[1] == "" and 1 or 0), 0 })
   end
   if Items.is_question(b.item) then
-    vim.notify("Titan: Claude is waiting on its question; answer it first. Your message stays in the prompt.")
+    vim.notify("Titan: " .. who .. " is waiting on its question; answer it first. Your message stays in the prompt.")
     self:answer_block(b, "allow")
   elseif Items.diffable(b.item) then
     self:diff(b)
   else
-    vim.notify("Titan: Claude is waiting on a permission: a allow · A always · d deny. Your message stays in the prompt.")
+    vim.notify("Titan: " .. who .. " is waiting on a permission: a allow · A always · d deny. Your message stays in the prompt.")
   end
 end
 

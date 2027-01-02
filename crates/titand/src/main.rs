@@ -52,7 +52,7 @@ fn main() {
         tools: None,
         control: None,
         spaces_file: titand::spaces::default_file(),
-        browser: titand::browser::Browser::find(),
+        browser: titand::browser::find(),
         notify: None,
     };
     let mut notify = true;

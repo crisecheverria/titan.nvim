@@ -194,6 +194,8 @@ pub struct Settings {
     pub reminder_tools: bool,
     /// `document-tools`: Benji's sessions read, make and change Word documents.
     pub document_tools: bool,
+    /// `browser-tools`: which Chrome Benji's sessions get.
+    pub browser_tools: crate::chrome::BrowserTools,
     /// `orchestration`: sessions may run workers.
     pub orchestration: bool,
     /// `worker-ledger`: a session with workers keeps a summary.
@@ -253,9 +255,10 @@ pub struct Settings {
     pub gadget: bool,
     /// `gadget-port`: where it listens; 8765 unless set.
     pub gadget_port: u16,
-    /// `new-chats`: who answers in a new chat with Benji, `claude` or `free`
-    /// (the free model); none: the free model once it's downloaded.
-    pub new_chats_claude: Option<bool>,
+    /// `new-chats`: who answers in a new chat with Benji: `free` (the free
+    /// model), `claude`, or another agent by its key (`acp::PROVIDERS`);
+    /// none: the free model once it's downloaded.
+    pub new_chats: Option<String>,
     /// `menu-bar-icon`: Benji's item in the menu bar, with Settings and Quit
     /// in its menu; on unless `off`.
     pub menu_bar_icon: bool,
@@ -312,7 +315,7 @@ pub struct Settings {
     /// Mac and its model (`http://localhost:11434/v1 qwen3.5:9b`).
     pub local_model: crate::local_model::Choice,
     /// `acp-agents`: experimental, sessions with agents other than Claude
-    /// over ACP (Antigravity, `acp.rs`) from the palette.
+    /// over ACP (Antigravity, Mistral; `acp.rs`) from the palette.
     pub acp_agents: bool,
     /// `editor`: what ⌘-click opens a text file with, in a split (`nvim`
     /// unless set; a command, run by the shell, given `+LINE path`).
@@ -404,6 +407,7 @@ impl Default for Settings {
             session_tools: true,
             reminder_tools: true,
             document_tools: true,
+            browser_tools: Default::default(),
             orchestration: true,
             worker_ledger: true,
             space_agent_model: Some("opus".into()),
@@ -426,7 +430,7 @@ impl Default for Settings {
             assistant_sound: true,
             gadget: false,
             gadget_port: DEFAULT_GADGET_PORT,
-            new_chats_claude: None,
+            new_chats: None,
             menu_bar_icon: true,
             home_in_menu_bar: false,
             assistant_mode: crate::PermissionMode::Auto,
@@ -541,6 +545,7 @@ impl Settings {
                     Some(account) => s.accounts.push(account),
                     None => bad(format!("claude-account is a name and its Claude folder, then its project folders, not \"{value}\"")),
                 },
+                "browser-tools" => crate::chrome::BrowserTools::parse(value).map(|chosen| s.browser_tools = chosen).unwrap_or_else(&mut bad),
                 "claude-pane" => match crate::PaneProfile::parse(value) {
                     Some(profile) => s.claude_pane = profile,
                     None => bad(format!("claude-pane is full or lean, not \"{value}\"")),
@@ -560,9 +565,8 @@ impl Settings {
                 },
                 "gadget-port" => gadget_port(value).map(|port| s.gadget_port = port).unwrap_or_else(&mut bad),
                 "new-chats" => match value.trim() {
-                    "claude" => s.new_chats_claude = Some(true),
-                    "free" => s.new_chats_claude = Some(false),
-                    _ => bad(format!("new-chats is claude or free, not \"{value}\"")),
+                    who if ["claude", "free"].contains(&who) || crate::acp::AcpAgent::PROVIDERS.iter().any(|a| a.key() == who) => s.new_chats = Some(who.into()),
+                    _ => bad(format!("new-chats is free, claude, antigravity or mistral, not \"{value}\"")),
                 },
                 "menu-bar-icon" => match value.trim() {
                     "on" => s.menu_bar_icon = true,
@@ -840,12 +844,23 @@ mod tests {
     }
 
     #[test]
+    fn browser_tools_are_off_unless_asked_for() {
+        use crate::chrome::BrowserTools;
+        assert_eq!(Settings::parse("").browser_tools, BrowserTools::Off);
+        for chosen in BrowserTools::ALL {
+            assert_eq!(Settings::parse(&format!("browser-tools = {}", chosen.name())).browser_tools, chosen);
+        }
+        let bad = Settings::parse("browser-tools = yes");
+        assert_eq!((bad.browser_tools, bad.problems.len()), (BrowserTools::Off, 1));
+    }
+
+    #[test]
     fn reads_who_answers_new_chats() {
-        assert_eq!(Settings::parse("").new_chats_claude, None);
-        assert_eq!(Settings::parse("new-chats = claude").new_chats_claude, Some(true));
-        assert_eq!(Settings::parse("new-chats = free").new_chats_claude, Some(false));
+        assert_eq!(Settings::parse("").new_chats, None);
+        assert_eq!(Settings::parse("new-chats = claude").new_chats.as_deref(), Some("claude"));
+        assert_eq!(Settings::parse("new-chats = mistral").new_chats.as_deref(), Some("mistral"));
         let bad = Settings::parse("new-chats = gpt");
-        assert_eq!((bad.new_chats_claude, bad.problems.len()), (None, 1));
+        assert_eq!((bad.new_chats, bad.problems.len()), (None, 1));
     }
 
     #[test]

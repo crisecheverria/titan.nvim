@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `:Titan antigravity [dir]` and `:Titan mistral [dir]` start a session with Google's Antigravity or Mistral's Vibe instead of Claude, with Titan's tools, its own models in `:Titan model`, and the same conversation after a restart. From Lua: `require("titan").new(dir, "mistral")`. `:checkhealth titan` says whether they are installed.
 - A Space opens in a tab page of its own, made the first time with `:tcd` to its worktree; its session and board stay there, and opening it again goes back to it. This changes what opening a Space did: `space_tabs = false` keeps it in the window you are in. Not under neorex.
 - Deleting a Space closes its tab page, and nothing stays in a worktree that is gone. `:restart` used to stop there with "E344: Can't find directory" and leave the tab pages after it empty.
 - `require("titan").tabline_spaces()`: every Space by number with its state (⚑ needs you, … working, ✓ ready, ! error, ○ not running, ✗ worktree gone), the one in view named, for your tabline. Cached, made again when Spaces, sessions or the tab change.

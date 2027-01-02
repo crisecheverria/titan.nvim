@@ -18,6 +18,8 @@ end
 -- Subcommand -> what it does, given what follows it.
 local subs = {
   new = from("sessions", "new"),
+  antigravity = from("sessions", "new_with", "antigravity"),
+  mistral = from("sessions", "new_with", "mistral"),
   next = from("sessions", "next"),
   close = from("sessions", "close"),
   ["end"] = from("sessions", "end_session"),
@@ -73,10 +75,15 @@ local subs = {
   end,
 }
 
+-- Those that take the folder to start a session in.
+local in_a_folder = { new = true, antigravity = true, mistral = true }
+
 -- What :Titan commands lists, in its order: what follows :Titan, and what it
 -- does. `types`: it needs something typed after it.
 local listed = {
   { "new", "Start a session, in a folder you give" },
+  { "antigravity", "Start a session with Google's Antigravity" },
+  { "mistral", "Start a session with Mistral's Vibe" },
   { "next", "Open the next session that needs you or has news" },
   { "inbox", "Everything that needs you, across sessions" },
   { "side", "Open or close a session in a column at the side" },
@@ -238,7 +245,7 @@ return function()
   end, {
     nargs = "*",
     complete = function(lead, line)
-      if line:match("^%S+%s+new%s") then
+      if in_a_folder[line:match("^%S+%s+(%S+)%s")] then
         return vim.fn.getcompletion(lead, "dir")
       elseif line:match("^%S+%s+continue%s") then
         return vim.fn.getcompletion(lead, "file")

@@ -28,7 +28,7 @@ function M.draw()
   local rows = {}
   local servers = m.servers or {}
   if #servers == 0 then
-    lines[#lines + 1] = m.started and "  none: this session has no MCP servers" or "  not known yet: the session hasn't started Claude (send it a message)"
+    lines[#lines + 1] = m.started and "  none: this session has no MCP servers" or ("  not known yet: the session hasn't started %s (send it a message)"):format(List.agent(of))
   end
   local width = 0
   for _, sv in ipairs(servers) do
@@ -66,6 +66,10 @@ end
 -- An interactive claude where the session runs, as its account: /mcp there
 -- signs in to a server or shows why one failed.
 local function sign_in()
+  local who = List.agent(of)
+  if who ~= "Claude" then
+    return vim.notify(("Titan: %s signs in to its own MCP servers, in its own program"):format(who))
+  end
   local m = reply or {}
   local cwd = m.cwd and m.cwd ~= vim.NIL and m.cwd or vim.fn.getcwd()
   local cmd = { "env", "-u", "CLAUDECODE" }

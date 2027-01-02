@@ -4,6 +4,7 @@
 -- a second at most. mddog reloads the file when it changes.
 
 local Conversation = require("titan.conversation")
+local List = require("titan.list")
 local Mddog = require("titan.mddog")
 local V = require("titan.view.base")
 
@@ -66,10 +67,11 @@ function V.write(key, text, to_end)
   end)
 end
 
--- The conversation `base` with the reply being written, `text`, after it.
-function V.with_live(base, text)
+-- The conversation `base` with the reply being written, `text`, after it;
+-- `who` writes it, Claude unless another agent does.
+function V.with_live(base, text, who)
   base = base:gsub("%s+$", "")
-  return base .. (base == "" and "" or "\n\n") .. "## Claude\n\n" .. text
+  return base .. (base == "" and "" or "\n\n") .. "## " .. (who or "Claude") .. "\n\n" .. text
 end
 
 -- key -> the reply being written and the timer that writes it.
@@ -89,7 +91,7 @@ function V.refresh(key, to_end)
     if type(text) == "string" then
       V.base[key] = text
       local t = timers[key]
-      V.write(key, (t and t.text) and V.with_live(text, t.text) or text, to_end)
+      V.write(key, (t and t.text) and V.with_live(text, t.text, List.agent(key)) or text, to_end)
     end
   end)
 end
@@ -109,7 +111,7 @@ function V.live(key, text)
   t.timer = vim.defer_fn(function()
     t.timer = nil
     if V.panes[key] and t.text then
-      V.write(key, V.with_live(V.base[key] or "", t.text))
+      V.write(key, V.with_live(V.base[key] or "", t.text, List.agent(key)))
     end
   end, V.every)
 end

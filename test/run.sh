@@ -4,7 +4,7 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/.." && pwd)
 # How the modules are layered and that breaking it is caught, the public
-# functions, options and keys, Spaces on screen (the strip, their tab pages),
+# functions, options and keys, other agents, Spaces on screen (the strip, their tab pages),
 # what a deleted Space leaves,
 # what a reply arriving costs, what is downloaded, the reader in each terminal,
 # which request the inbox's keys answer, titand outliving the Neovim that
@@ -15,6 +15,7 @@ if [ "$1" != flood ]; then
   nvim --headless -u NONE -l "$here/architecture.lua"
   nvim --headless -u NONE -l "$here/architecture_breaks.lua"
   nvim --headless -u NONE -l "$here/api.lua"
+  nvim --headless -u NONE -l "$here/agents.lua"
   nvim --headless -u NONE -l "$here/side.lua"
   nvim --headless -u NONE -l "$here/spaces.lua"
   nvim --headless -u NONE -l "$here/tidy.lua"

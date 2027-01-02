@@ -1,5 +1,6 @@
 //! `titan-mcp --acp-bridge --agent antigravity --command PATH [--resume ID]
-//! [--model ID] [--effort LEVEL] [--permission-mode FLAG]`: run an agent over
+//! [--model ID] [--effort LEVEL] [--permission-mode FLAG] [--mcp-config JSON]
+//! [--prompt TEXT]`: run an agent over
 //! ACP for a Titan session that speaks Claude Code's stream-json
 //! (`titan_core::acp`). Titan's lines come on stdin and go back on stdout;
 //! the agent is this process's child, on pipes. Either side ending ends
@@ -13,7 +14,7 @@ use std::process::{Child, ChildStdin, Command, Stdio, exit};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use titan_core::acp::{AcpAgent, Output, Start};
+use titan_core::acp::{AcpAgent, Given, Output, Start};
 
 /// The translation for the agent: ACP's, or pi's.
 enum Translator {
@@ -86,11 +87,14 @@ fn write(to: &mut impl Write, message: &Value) {
 pub fn run(arguments: &[String]) -> ! {
     let value = |flag: &str| arguments.iter().position(|a| a == flag).and_then(|i| arguments.get(i + 1)).cloned();
     let Some(agent) = value("--agent").as_deref().and_then(AcpAgent::parse) else {
-        eprintln!("titan-mcp --acp-bridge: --agent antigravity, or pi");
+        eprintln!("titan-mcp --acp-bridge: --agent antigravity, mistral or pi");
         exit(2)
     };
     let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-    let start = Start { cwd: cwd.clone(), resume: value("--resume"), model: value("--model"), effort: value("--effort"), permission_mode: value("--permission-mode") };
+    let start = Start {
+        cwd: cwd.clone(), resume: value("--resume"), model: value("--model"), effort: value("--effort"), permission_mode: value("--permission-mode"),
+        given: Given { mcp_config: value("--mcp-config"), prompt: value("--prompt") },
+        history: arguments.iter().any(|a| a == "--history") };
     let command = value("--command").unwrap_or_else(|| agent.command().to_string());
 
     let (translator, agent_arguments) = match agent {

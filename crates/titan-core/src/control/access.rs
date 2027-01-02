@@ -110,12 +110,15 @@ pub struct Caller {
     pub agent: bool,
     /// How the log names it.
     pub name: String,
+    /// It is Benji's app, by its own process: what it asks for, it asks
+    /// for one of its sessions, so it is an agent all the same.
+    pub benji: bool,
 }
 
 impl Caller {
     /// The person's own code (a Lua plugin, a scripted check).
     pub fn person(name: &str) -> Self {
-        Self { identity: None, agent: false, name: name.into() }
+        Self { identity: None, agent: false, name: name.into(), benji: false }
     }
 
     /// The caller of `request`: an agent if it says so (CLAUDECODE,
@@ -137,7 +140,9 @@ impl Caller {
             .or_else(|| peer.and_then(|p| p.agent_name.clone()))
             .or_else(|| (pane.is_some_and(|p| p.kind == "claude") || request.agent == Some(true)).then(|| "claude".into()));
         let who = display_name(said.as_deref());
+        let benji = agent && peer.is_some_and(SocketPeer::is_benji);
         let name = match (pane, agent_process) {
+            _ if benji => "Benji".into(),
             (Some(p), _) if p.kind == "claude" => format!("Claude “{}”", p.name),
             (Some(p), _) if p.runs_agent() => format!("{who} in “{}”", p.name),
             (_, Some(pid)) => format!("{who} outside Titan (pid {pid})"),
@@ -145,7 +150,7 @@ impl Caller {
             (Some(p), _) => format!("shell “{}”", p.name),
             _ => format!("outside Titan{}", peer.filter(|p| p.pid > 0).map(|p| format!(" (pid {})", p.pid)).unwrap_or_default()),
         };
-        Self { identity, agent, name }
+        Self { identity, agent, name, benji }
     }
 }
 
@@ -194,6 +199,10 @@ Ask the user to run it, or to allow it when Titan asks.";
 pub const RECIPE_HINT: &str = "Titan asks the user before Claude runs one of their recipes, and it was not allowed \
 (refused, or no answer). Ask the user to run it from Titan's palette.";
 
+/// What Benji's session is told when a Space it asked for is not allowed.
+pub const SPACE_HINT: &str = "Titan asks the user before Benji creates a Space, and it was not allowed (refused, or no answer). \
+Don't ask again unless the user says to; they can make one themselves with New Space\u{2026} in Titan.";
+
 /// What Claude is told about a pane it may not use.
 pub fn grant_hint(pane: &Target) -> String {
     format!(
@@ -221,7 +230,7 @@ pub struct Ask {
     pub id: u64,
     /// Who wants it, as the log names it.
     pub caller: String,
-    /// send_text, read_pane, new_split, recipe, or a browser tool.
+    /// send_text, read_pane, new_split, recipe, new_space, or a browser tool.
     pub action: String,
     pub pane: Target,
     /// Where it is, to tell it from panes of the same name: its tab and folder.
@@ -234,11 +243,17 @@ pub struct Ask {
 }
 
 impl Ask {
+    /// Whether it may be allowed only where all of its text shows: a
+    /// Space's goal is what its agent will do.
+    pub fn shows_whole(&self) -> bool {
+        self.action == "new_space"
+    }
+
     /// Whether "Grant This Pane" grants the pane asked about: a shell's text
     /// can be granted; a command for a new pane (granted once open, by the
     /// server), a recipe or a browser action has no such pane.
     pub fn allows_grant(&self) -> bool {
-        self.action != "new_split" && self.action != "recipe" && !self.action.starts_with("browser_")
+        !["new_split", "recipe", "new_space"].contains(&self.action.as_str()) && !self.action.starts_with("browser_")
     }
 }
 
@@ -309,6 +324,34 @@ pub struct RemoteAccess {
     next_ask: u64,
     pub log: Vec<Entry>,
     pub activity: HashMap<String, Activity>,
+}
+
+/// What is the person's own whatever `remote-control` says; None: the
+/// other rules decide.
+fn persons_own(request: &Request, action: &str, caller: &Caller) -> Option<Decision> {
+    // Posted under the person's name, from their editor: never an agent's.
+    if caller.agent && pull_request_arguments(action).is_some() {
+        return Some(Decision::Refuse(format!(
+            "{} posts to the pull request under the user's name, from their editor; agents can't. Suggest the comment to the user instead",
+            request.action
+        )));
+    }
+    // Granting is the person's, from Titan itself: no caller does it. Nor
+    // does one open the microphone.
+    if ["toggle_agent_use", "toggle_agent_read", "show_remote_log", "dictate"].contains(&action) {
+        return Some(Decision::Refuse(format!("{action} is the user's own, from Titan's palette or keys; nothing can run it through titan do")));
+    }
+    // A Space's agent runs without prompts in its sandbox, and its token
+    // signs in as the user: the user's to set up, never an agent's.
+    // Benji may ask for one, and the person answers each time, with
+    // `remote-control = all` too.
+    if caller.benji && action == "new_space" {
+        return Some(Decision::Ask(Grant::Use, SPACE_HINT.into()));
+    }
+    if caller.agent && (action == "new_space" || action == "space_token") {
+        return Some(Decision::Refuse(format!("{action} is the user's to run: ask them to, from their own shell")));
+    }
+    None
 }
 
 impl RemoteAccess {
@@ -385,22 +428,8 @@ impl RemoteAccess {
     /// names none that is here.
     pub fn decision(&self, request: &Request, caller: &Caller, anchor: Option<&Target>, mode: RemoteControlMode) -> Decision {
         let action = action_name(&request.action);
-        // Posted under the person's name, from their editor: never an agent's.
-        if caller.agent && pull_request_arguments(&action).is_some() {
-            return Decision::Refuse(format!(
-                "{} posts to the pull request under the user's name, from their editor; agents can't. Suggest the comment to the user instead",
-                request.action
-            ));
-        }
-        // Granting is the person's, from Titan itself: no caller does it. Nor
-        // does one open the microphone.
-        if ["toggle_agent_use", "toggle_agent_read", "show_remote_log", "dictate"].contains(&action.as_str()) {
-            return Decision::Refuse(format!("{action} is the user's own, from Titan's palette or keys; nothing can run it through titan do"));
-        }
-        // A Space's agent runs without prompts in its sandbox, and its token
-        // signs in as the user: the user's to set up, never an agent's.
-        if caller.agent && (action == "new_space" || action == "space_token") {
-            return Decision::Refuse(format!("{action} is the user's to run: ask them to, from their own shell"));
+        if let Some(decided) = persons_own(request, &action, caller) {
+            return decided;
         }
         if mode == RemoteControlMode::All || !caller.agent {
             return Decision::Allow;
@@ -488,6 +517,14 @@ impl RemoteAccess {
             self.grants.insert(ask.pane.key.clone(), ask.grant);
         }
         Some(ask)
+    }
+
+    /// The next question the window shows is this one.
+    pub fn show_first(&mut self, id: u64) {
+        if let Some(index) = self.asks.iter().position(|a| a.id == id) {
+            let ask = self.asks.remove(index);
+            self.asks.insert(0, ask);
+        }
     }
 
     /// The questions whose deadline has passed.
@@ -584,6 +621,20 @@ mod tests {
         assert!(matches!(access.decision(&split, &me, None, R), Decision::Ask(Grant::Use, _)));
         assert!(matches!(access.decision(&req("recipe", None), &me, None, R), Decision::Ask(_, _)));
         assert_eq!(access.decision(&req("new_split", None), &me, None, R), Decision::Allow);
+    }
+
+    #[test]
+    fn benji_asks_for_a_space_and_no_other_agent_does() {
+        let access = RemoteAccess::new();
+        let benji = Caller { identity: None, agent: true, name: "Benji".into(), benji: true };
+        for mode in [R, RemoteControlMode::All] {
+            assert!(matches!(access.decision(&req("new_space", None), &benji, None, mode), Decision::Ask(_, _)), "{mode:?}");
+            assert!(matches!(access.decision(&req("space_token", None), &benji, None, mode), Decision::Refuse(_)), "{mode:?}");
+            assert!(matches!(access.decision(&req("new_space", None), &claude("c1"), None, mode), Decision::Refuse(_)), "{mode:?}");
+        }
+        // Saying so isn't enough: this process isn't Benji's app.
+        let peer = SocketPeer { pid: std::process::id() as i32, ..Default::default() };
+        assert!(!Caller::of(&Request { agent: Some(true), ..req("new_space", None) }, None, Some(&peer)).benji);
     }
 
     #[test]

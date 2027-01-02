@@ -26,7 +26,12 @@ local function run(act, answers)
     end
     return function(items, opts, done)
       asked[#asked + 1] = { where = where, kind = kind, opts = opts, items = items }
-      done(items[answers[#asked] or 0])
+      -- A row by its number, or a command's by its name.
+      local answer = answers[#asked] or 0
+      for n, i in ipairs(items) do
+        if type(i) == "table" and i[1] == answer then answer = n end
+      end
+      done(items[answer])
     end
   end
   package.loaded["neorex.ui"] = { select = asker("Rex", "select"), input = asker("Rex", "input") }
@@ -114,7 +119,7 @@ local function commands(where, name)
   local inbox = require("titan.inbox")
   local open = inbox.open
   inbox.open = function() ran = ran + 1 end
-  local asked = run(function() vim.cmd("tab Titan commands") end, { 3 })
+  local asked = run(function() vim.cmd("tab Titan commands") end, { "inbox" })
   inbox.open = open
   check(places(asked) == where .. " select" and ran == 1 and #vim.api.nvim_list_tabpages() == 1,
     name .. ", :Titan commands asks there and runs the one picked, with no tab left: " .. places(asked) .. " " .. ran)

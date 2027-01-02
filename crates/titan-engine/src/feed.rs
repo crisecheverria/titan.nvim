@@ -719,7 +719,10 @@ pub struct Suggestion {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PermissionRequest {
     pub id: String,
+    /// What to call the tool: its display name when it has one.
     pub tool_name: String,
+    /// Its name in Claude Code (`mcp__server__tool`), to decide by.
+    pub tool: String,
     pub tool_use_id: Option<String>,
     pub summary: Option<String>,
     pub detail: Detail,
@@ -750,6 +753,7 @@ impl PermissionRequest {
         Some(Self {
             id: id.to_string(),
             tool_name: request["display_name"].as_str().unwrap_or(tool).to_string(),
+            tool: tool.to_string(),
             tool_use_id: request["tool_use_id"].as_str().map(String::from),
             summary: request["description"].as_str().map(String::from),
             detail,

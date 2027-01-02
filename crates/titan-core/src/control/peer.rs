@@ -31,6 +31,12 @@ impl SocketPeer {
         self.agent.is_some() || self.agent_name.is_some()
     }
 
+    /// Benji's app, by the program it runs; not one an agent started: that
+    /// is the agent, whatever it runs.
+    pub fn is_benji(&self) -> bool {
+        !self.is_agent() && self.pid > 0 && path(self.pid).is_some_and(|p| last_component(&p) == "titan-assistant")
+    }
+
     /// Fill in the agent `pid` runs under, if any. `stop`: Titan itself.
     pub fn find_agent(&mut self, stop: i32) {
         if self.pid <= 0 {

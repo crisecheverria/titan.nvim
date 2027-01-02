@@ -107,6 +107,7 @@ and starts nothing.
 |---|---|
 | `:Titan` | Lists your sessions; pick one to open it. Those that need you come first (⚑) |
 | `:Titan new [dir]` | Starts a new session in `dir`, or asks which folder |
+| `:Titan antigravity [dir]`, `:Titan mistral [dir]` | The same with Google's Antigravity (`agy`) or Mistral's Vibe (`vibe-acp`) instead of Claude, once it is installed and signed in |
 | `:Titan end` | Ends the session in view |
 | `:Titan commands` | Lists every `:Titan` command with what it does; pick one to run it |
 

@@ -114,18 +114,19 @@ function F:winbar()
   for _, win in ipairs(vim.fn.win_findbuf(self.buf)) do
     set_bar(win, text, needs_you)
   end
+  local who = st.agent or "Claude"
   local bar = F.PROMPT_BAR
   if waiting and Items.is_question(waiting.item) then
-    bar = "Prompt · Claude asks you: <M-a> answer · <M-d> don't answer · <M-g> show it"
+    bar = "Prompt · " .. who .. " asks you: <M-a> answer · <M-d> don't answer · <M-g> show it"
   elseif waiting then
     local what = Items.one_line(Items.asked(waiting.item) or waiting.item.text)
     if vim.fn.strchars(what) > 60 then
       what = vim.fn.strcharpart(what, 0, 59) .. "…"
     end
     bar = ("Prompt · %s wants: %s · <M-a> allow · <M-A> always · <M-d> deny · <M-g> show it"):format(
-      waiting.item.name or "Claude", what:gsub("%%", "%%%%"))
+      waiting.item.name or who, what:gsub("%%", "%%%%"))
   elseif st.needs_you then
-    bar = "Prompt · Claude waits on you above"
+    bar = "Prompt · " .. who .. " waits on you above"
   elseif working then
     bar = "Prompt · " .. working:gsub("%%", "%%%%") .. " · <M-CR> after this turn · <C-c> interrupt"
   end

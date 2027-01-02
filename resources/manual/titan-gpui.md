@@ -10,6 +10,10 @@ A session's conversation is a Neovim buffer, written as text and Markdown. Pictu
 
 Sessions run in `titan-agentd`, which keeps them alive while titand or Neovim restarts. Closing a feed doesn't end its session; `:Titan end` does.
 
+### Other agents
+
+A session can be with Google's Antigravity (`:Titan antigravity [dir]`) or Mistral's Vibe (`:Titan mistral [dir]`) instead of Claude, when its program (`agy`, `vibe-acp`) is installed. It keeps its own sign-in, models and history; workflows are Claude's alone.
+
 ### Model, effort and mode
 
 The user sets them from Neovim: `:Titan model`, `:Titan effort` and `:Titan mode` (manual, acceptEdits, auto, bypassPermissions).

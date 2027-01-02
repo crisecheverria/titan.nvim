@@ -88,7 +88,7 @@ impl Store {
         self.spaces.push(Space {
             id: titan_core::control::new_key(),
             name: name.trim().into(),
-            goal: goal.trim().chars().take(500).collect(),
+            goal: goal.trim().chars().take(4000).collect(),
             project: project.into(),
             created: SystemTime::now(),
             worktree: None,
@@ -299,6 +299,7 @@ impl Host {
             effort: None,
             resume,
             kind: Kind::SpaceAgent,
+            acp: None,
         });
         if let Some(said) = said
             && let Some(hosted) = self.sessions.iter_mut().find(|h| h.key == key)

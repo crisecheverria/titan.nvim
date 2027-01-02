@@ -23,6 +23,7 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use serde_json::{Map, Value, json};
 
 use crate::agentd::client::DaemonClient;
+use crate::chrome::Weight;
 use crate::compact_ahead;
 use crate::agentd::wire::{self, Id, Message};
 use crate::executable;
@@ -251,6 +252,12 @@ pub struct AgentSession {
     /// More of Claude's arguments: Titan's MCP server (`--mcp-config`),
     /// tools allowed or taken away.
     pub extra_args: Vec<String>,
+    /// Browser calls that may act ask the person each time, in every mode
+    /// (`chrome.rs`): Benji's sessions.
+    pub guards_browser: bool,
+    /// Kept beside the feed, which a cleared conversation empties while its
+    /// Chrome stays open (`acted_in_browser`).
+    browser_acted: bool,
     /// A lean pane as it would be full, for when it needs every tool
     /// (`go_full`); none once full, or when nobody said.
     pub full_launch: Option<FullLaunch>,
@@ -265,6 +272,8 @@ pub struct AgentSession {
     /// Another agent than Claude, run over ACP by `titan-mcp --acp-bridge`
     /// in claude's place (`acp.rs`); None for Claude.
     pub acp: Option<crate::acp::AcpAgent>,
+    /// That agent's models, by id and name, once it runs.
+    pub acp_models: Vec<(String, String)>,
 
     active_resume_id: Option<String>,
     pending_fork: Option<ForkPoint>,
@@ -364,11 +373,14 @@ impl AgentSession {
             base_prompt: None,
             env: HashMap::new(),
             extra_args: Vec::new(),
+            guards_browser: false,
+            browser_acted: false,
             full_launch: None,
             wrap: None,
             refused: None,
             daemon: None,
             acp: None,
+            acp_models: Vec::new(),
             active_resume_id: resume_id,
             pending_fork: None,
             compacting_ahead: false,
@@ -681,6 +693,13 @@ impl AgentSession {
         });
     }
 
+    /// Shows what was said before (whether it's the person's, and its text),
+    /// kept by whoever starts it: another agent has no transcript of Claude's.
+    pub fn show_said(&mut self, earlier: Vec<(bool, String)>) {
+        let said = |(mine, text)| FeedItem::new(if mine { ItemKind::User(text) } else { ItemKind::Assistant(text) });
+        self.show_history(earlier.into_iter().map(said).collect(), None);
+    }
+
     fn show_history(&mut self, past: Vec<FeedItem>, context: Option<i64>) {
         self.history_loading = false;
         self.context_used = context;
@@ -750,8 +769,8 @@ impl AgentSession {
         // in the same settings layer as the runtime update.
         // And the taint hook (`taint.rs`), for a pane of Titan's with its helper.
         let hooks = self.env.contains_key("TITAN_PANE").then(crate::control::helper).flatten().map(|h| crate::taint::hook_settings(&h));
-        if !self.allowed_rules.is_empty() || hooks.is_some() {
-            let mut settings = if self.allowed_rules.is_empty() { json!({}) } else { allow_settings(&self.allowed_rules) };
+        if !self.allowed_rules.is_empty() || self.guards_browser || hooks.is_some() {
+            let mut settings = self.permission_settings(&self.allowed_rules);
             if let Some(hooks) = hooks {
                 settings["hooks"] = hooks;
             }
@@ -796,6 +815,15 @@ impl AgentSession {
         self.acp.map_or("Claude", |a| a.name())
     }
 
+    /// The mode another agent runs in. Where browsers are guarded, none in
+    /// which it answers for itself: it asks, and `allows_itself` decides.
+    fn acp_mode(&self) -> PermissionMode {
+        match self.permission_mode {
+            PermissionMode::Auto | PermissionMode::Full if self.guards_browser => PermissionMode::AcceptEdits,
+            mode => mode,
+        }
+    }
+
     /// Another agent, over ACP: titan-mcp's bridge in claude's place,
     /// speaking stream-json to Titan as claude would (`acp.rs`).
     fn spawn_acp(&mut self, agent: crate::acp::AcpAgent) {
@@ -811,23 +839,29 @@ impl AgentSession {
         // A stand-in for scripted checks, else the installed one.
         let stand_in = std::env::var_os("TITAN_GPUI_ACP_COMMAND").map(PathBuf::from);
         let Some(command) = stand_in.or_else(|| agent.executable()) else {
-            let then = match agent {
-                crate::acp::AcpAgent::Pi => "Install it (npm install -g @earendil-works/pi-coding-agent), then send your message again.",
-                _ => "Install it, sign in once in a terminal, then send your message again.",
-            };
-            let text = format!("{} isn't installed, or Titan can't find `{}`. {then}", agent.name(), agent.command());
+            let text = format!("{} isn't installed, or Titan can't find `{}`. {}", agent.name(), agent.command(), agent.install());
             return said(self, text, &format!("{} not found", agent.name()));
         };
         // Claude's aliases (opus, settings.json's model) mean nothing to it.
         let model = self.model_choice.clone().filter(|m| !crate::acp::is_claude_model(m));
-        let args = crate::acp::bridge_arguments(
+        // Titan's tools and words, as Claude's arguments say them.
+        let given = crate::acp::Given {
+            mcp_config: self.extra_args.iter().skip_while(|a| *a != "--mcp-config").nth(1).cloned(),
+            prompt: Some(self.system_prompt.clone()),
+        };
+        let mut args = crate::acp::bridge_arguments(
             agent,
             &command.to_string_lossy(),
             self.active_resume_id.as_deref(),
             model.as_deref(),
             self.effort().map(|e| e.as_str()),
-            self.permission_mode.flag(),
+            self.acp_mode().flag(),
+            &given,
         );
+        // Its own record is all there is of a conversation nothing shows of.
+        if !self.items.iter().any(|i| matches!(i.kind, ItemKind::Assistant(_))) {
+            args.push("--history".into());
+        }
         let mut env: HashMap<String, String> = std::env::vars().collect();
         env.insert("TERM_PROGRAM".into(), "TitanGPUI".into());
         env.extend(self.env.clone());
@@ -1063,6 +1097,11 @@ impl AgentSession {
 
     // MARK: - Model, effort, permission mode
 
+    /// A model as another agent names it to people; Claude's as they are.
+    pub fn model_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.acp_models.iter().find(|(known, _)| known == id).map_or(id, |(_, name)| name)
+    }
+
     pub fn set_model(&mut self, alias: &str) {
         if self.in_turn() {
             let current = self.model_choice.clone().or_else(|| alias_of(self.display_model()));
@@ -1076,7 +1115,7 @@ impl AgentSession {
         self.model_choice = Some(alias.to_string());
         self.model = None;
         self.version += 1;
-        self.restart(&format!("Switched to {}.", capitalize(alias)));
+        self.restart(&format!("Switched to {}.", capitalize(self.model_name(alias))));
     }
 
     pub fn set_effort(&mut self, effort: Effort) {
@@ -1106,7 +1145,7 @@ impl AgentSession {
         if let Some(alias) = self.pending_model.take()
             && self.model_choice.as_deref() != Some(&alias)
         {
-            said.push(format!("Switched to {}", capitalize(&alias)));
+            said.push(format!("Switched to {}", capitalize(self.model_name(&alias))));
             self.model_choice = Some(alias);
             self.model = None;
         }
@@ -1317,6 +1356,9 @@ impl AgentSession {
         ) else {
             return;
         };
+        if let ItemKind::PermissionRequest(r) = &self.items[index].kind {
+            self.browser_acted |= answer != PermissionAnswer::Deny && self.acts_in_own_chrome(r);
+        }
         let ItemKind::PermissionRequest(request) = &mut self.items[index].kind else { unreachable!() };
         let mut switch_to_edits = false;
         let response = match &answer {
@@ -1387,7 +1429,91 @@ impl AgentSession {
         let rules: Vec<String> = self.allowed_rules.iter().chain(&self.once_rules).cloned().collect();
         let id = format!("titan-allow-{}", feed::next_id());
         self.write(json!({"type": "control_request", "request_id": id,
-                          "request": {"subtype": "apply_flag_settings", "settings": allow_settings(&rules)}}));
+                          "request": {"subtype": "apply_flag_settings", "settings": self.permission_settings(&rules)}}));
+    }
+
+    /// The settings layer's permissions: what the person allowed, and what
+    /// must ask whatever else is allowed.
+    fn permission_settings(&self, allow: &[String]) -> Value {
+        let mut permissions = json!({"allow": allow});
+        if self.guards_browser {
+            permissions["ask"] = json!(crate::chrome::ASK_RULES);
+        }
+        json!({"permissions": permissions})
+    }
+
+    /// What a browser call does, where this session guards them; None: not
+    /// a browser's, or not guarded.
+    fn browser_weight(&self, tool: &str, input: &Value) -> Option<Weight> {
+        self.guards_browser.then(|| crate::chrome::weigh(tool, input)).flatten()
+    }
+
+    /// Whether the session answers yes itself: to a browser call that only
+    /// looks; never to one that may act; to the rest in YOLO, which asks
+    /// nothing, whatever still asks (some MCP tools, hooks), but sending out
+    /// after outside content: the taint hook's question is the person's.
+    fn allows_itself(&self, tool: &str, input: &Value) -> bool {
+        match self.browser_weight(tool, input) {
+            Some(Weight::Looks) => true,
+            Some(Weight::Opens) => !self.acted_in_browser(),
+            Some(Weight::Acts) => false,
+            None => self.other_agent_may(tool).unwrap_or_else(|| self.permission_mode == PermissionMode::Full && (self.tainted.is_none() || crate::taint::sends_out(tool, input).is_none())),
+        }
+    }
+
+    /// Another agent's `tool`: always one Claude is allowed ahead
+    /// (`--allowedTools`); where browsers are guarded, never one Titan
+    /// doesn't know the reach of (its own browser, its login's MCP servers).
+    /// None: as the mode says.
+    fn other_agent_may(&self, tool: &str) -> Option<bool> {
+        self.acp?;
+        if self.guards_browser && !crate::acp::is_known(tool) {
+            return Some(false);
+        }
+        crate::control::tools::read_only().iter().any(|t| t == tool).then_some(true)
+    }
+
+    /// Whether the person allowed something in the session's own Chrome: it
+    /// may be signed in somewhere since, where opening an address can act.
+    fn acted_in_browser(&self) -> bool {
+        self.browser_acted || self.items.iter().any(|i| matches!(&i.kind, ItemKind::PermissionRequest(r) if r.status == RequestStatus::Allowed && self.acts_in_own_chrome(r)))
+    }
+
+    fn acts_in_own_chrome(&self, request: &PermissionRequest) -> bool {
+        crate::chrome::is_isolated(&request.tool) && self.browser_weight(&request.tool, &request.input) == Some(Weight::Acts)
+    }
+
+    /// Claude asks to use a tool: answered here, or the person's to answer.
+    fn asked(&mut self, mut prompt: PermissionRequest) {
+        if self.browser_weight(&prompt.tool, &prompt.input).is_some() {
+            // Asked each time: no "always" to offer. And all of its input
+            // shows: a field like another tool's can't stand for the rest.
+            prompt.suggestion = None;
+            prompt.detail = feed::Detail::Other(serde_json::to_string_pretty(&prompt.input).unwrap_or_default());
+        }
+        let (id, what, tool) = (prompt.id.clone(), prompt.request(), prompt.tool_name.clone());
+        let itself = self.allows_itself(&prompt.tool, &prompt.input);
+        self.push(FeedItem::new(ItemKind::PermissionRequest(prompt)));
+        // Replayed from the daemon's log: answered (or not) at the end of
+        // the replay, where its answer would be.
+        if itself && !self.replaying {
+            return self.answer(&id, PermissionAnswer::Allow);
+        }
+        self.state = AgentState::Blocked(format!("wants to use {tool}"));
+        if !self.replaying {
+            self.events.push(SessionEvent::Waiting(format!("{} {what}", self.agent_name())));
+        }
+    }
+
+    /// Asked while nobody was there: what needs no person, answered now.
+    fn answer_what_waited(&mut self) {
+        let waiting = self.items.iter().filter_map(|i| match &i.kind {
+            ItemKind::PermissionRequest(r) if r.status == RequestStatus::Pending && self.allows_itself(&r.tool, &r.input) => Some(r.id.clone()),
+            _ => None,
+        });
+        for id in waiting.collect::<Vec<_>>() {
+            self.answer(&id, PermissionAnswer::Allow);
+        }
     }
 
     /// A request the process can no longer receive an answer to.
@@ -1462,12 +1588,7 @@ impl AgentSession {
                     let ago = (unix_now() - since).max(0.);
                     self.turn_started_at = Instant::now().checked_sub(Duration::from_secs_f64(ago)).or(Some(Instant::now()));
                 }
-                // Asked while nobody was there: in YOLO, answered now.
-                if self.permission_mode == PermissionMode::Full {
-                    while let Some(id) = self.pending_request().map(|r| r.id.clone()) {
-                        self.answer(&id, PermissionAnswer::Allow);
-                    }
-                }
+                self.answer_what_waited();
                 if let Some(waiting) = self.pending_request() {
                     let what = waiting.request();
                     self.state = AgentState::Blocked(format!("wants to use {}", waiting.tool_name));
@@ -1600,24 +1721,7 @@ impl AgentSession {
                 if request["subtype"] == "can_use_tool"
                     && let Some(prompt) = PermissionRequest::parse(id, request)
                 {
-                    let what = prompt.request();
-                    let tool = prompt.tool_name.clone();
-                    self.push(FeedItem::new(ItemKind::PermissionRequest(prompt)));
-                    // Replayed from the daemon's log: answered (or not) at
-                    // the end of the replay, where its answer would be.
-                    if self.replaying {
-                        self.state = AgentState::Blocked(format!("wants to use {tool}"));
-                        return;
-                    }
-                    // YOLO asks nothing, whatever still asks (some MCP tools, hooks),
-                    // except sending out after outside content: the taint hook's question is the person's.
-                    let tainted_send = self.tainted.is_some() && crate::taint::sends_out(&tool, &request["input"]).is_some();
-                    if self.permission_mode == PermissionMode::Full && !tainted_send {
-                        self.answer(id, PermissionAnswer::Allow);
-                        return;
-                    }
-                    self.state = AgentState::Blocked(format!("wants to use {tool}"));
-                    self.events.push(SessionEvent::Waiting(format!("{} {what}", self.agent_name())));
+                    self.asked(prompt);
                 } else {
                     // Nothing else is registered; answer so Claude never waits on us.
                     let id = id.to_string();
@@ -1642,20 +1746,24 @@ impl AgentSession {
         }
     }
 
+    /// It runs: which conversation, model and servers it has.
+    fn initialized(&mut self, event: &Value) {
+        self.model = event["model"].as_str().map(String::from);
+        self.claude_session_id = event["session_id"].as_str().map(String::from);
+        self.mcp_servers = mcp_servers(event);
+        self.acp_models = event["models"].as_array().into_iter().flatten().filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into()))).collect();
+        // A restart continues this conversation, not the one we opened.
+        if let Some(live) = self.claude_session_id.clone() {
+            self.active_resume_id = Some(live);
+            // The fork is made: from here on a conversation of its own.
+            self.pending_fork = None;
+        }
+        self.version += 1;
+    }
+
     fn handle_system(&mut self, event: &Value) {
         match event["subtype"].as_str() {
-            Some("init") => {
-                self.model = event["model"].as_str().map(String::from);
-                self.claude_session_id = event["session_id"].as_str().map(String::from);
-                self.mcp_servers = mcp_servers(event);
-                // A restart continues this conversation, not the one we opened.
-                if let Some(live) = self.claude_session_id.clone() {
-                    self.active_resume_id = Some(live);
-                    // The fork is made: from here on a conversation of its own.
-                    self.pending_fork = None;
-                }
-                self.version += 1;
-            }
+            Some("init") => self.initialized(event),
             Some("background_tasks_changed") => self.set_background_tasks(&event["tasks"]),
             Some("task_notification") => self.version += feed::end_task_told(&mut self.items, event) as u64,
             // Compacting: a status as it starts and ends, then a boundary.
@@ -1682,6 +1790,7 @@ impl AgentSession {
                 self.notice(notice);
             }
             Some("informational") => self.say_informational(event),
+            Some(crate::acp::HISTORY) => self.show_said(serde_json::from_value(event["messages"].clone()).unwrap_or_default()),
             _ => {}
         }
     }
@@ -1995,10 +2104,6 @@ fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.)
 }
 
-fn allow_settings(rules: &[String]) -> Value {
-    json!({"permissions": {"allow": rules}})
-}
-
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -2158,6 +2263,39 @@ pub enum CompactJob {
 #[cfg(test)]
 mod profile_tests {
     use super::*;
+
+    #[test]
+    fn another_agent_never_answers_for_itself_where_browsers_are_guarded() {
+        let mut s = AgentSession::new(None, None, crate::ClaudeHome::at(std::env::temp_dir().join("titan-acp-guard")));
+        s.acp = Some(crate::acp::AcpAgent::Antigravity);
+        s.permission_mode = PermissionMode::Full;
+        assert_eq!(s.acp_mode(), PermissionMode::Full, "a pane of Titan's: as chosen");
+        s.guards_browser = true;
+        assert_eq!(s.acp_mode(), PermissionMode::AcceptEdits);
+        let allows = |s: &AgentSession, tool: &str| s.allows_itself(tool, &json!({}));
+        for tool in ["Bash", "WebFetch", "mcp__titan__terminal_run", "mcp__chrome-devtools__take_snapshot"] {
+            assert!(allows(&s, tool), "{tool} goes on in YOLO");
+        }
+        for tool in ["mcp__chrome-devtools__click", "mcp__gmail__send", "browser_subagent", "Open a page"] {
+            assert!(!allows(&s, tool), "{tool} is asked about, YOLO or not");
+        }
+        s.permission_mode = PermissionMode::Ask;
+        assert!(allows(&s, "mcp__titan__terminal_read") && !allows(&s, "Bash") && !allows(&s, "mcp__titan__terminal_run"));
+        // Claude's own names go as before.
+        s.acp = None;
+        s.permission_mode = PermissionMode::Full;
+        assert!(allows(&s, "mcp__notas__read-note"));
+    }
+
+    #[test]
+    fn what_was_said_before_is_shown() {
+        let mut s = AgentSession::new(None, None, crate::ClaudeHome::at(std::env::temp_dir().join("titan-acp-said")));
+        s.show_said(Vec::new());
+        assert!(s.items.is_empty());
+        s.show_said(vec![(true, "hi".into()), (false, "hello".into())]);
+        assert!(matches!((&s.items[0].kind, &s.items[1].kind), (ItemKind::User(a), ItemKind::Assistant(b)) if a == "hi" && b == "hello"));
+        assert!(!s.in_turn());
+    }
 
     #[test]
     fn claude_codes_own_notices_show_once_and_its_status_lines_dont() {

@@ -150,6 +150,18 @@ local function check_claude()
   end
 end
 
+-- The agents :Titan can start instead of Claude: fine without them.
+local function check_agents()
+  health.start("Other agents")
+  for _, a in ipairs({
+    { "antigravity", "agy", "antigravity.google" },
+    { "mistral", "vibe-acp", "docs.mistral.ai/vibe/code/cli" },
+  }) do
+    local path = found(a[2])
+    health.info(path and (":Titan %s: %s"):format(a[1], path) or (":Titan %s needs `%s`, which isn't on the PATH: %s"):format(a[1], a[2], a[3]))
+  end
+end
+
 -- A program :Titan tools pins: there, and at the pinned version.
 local function check_tool(name, missing)
   if not Tools.path(name) then
@@ -223,6 +235,7 @@ function H.check()
   check_neovim()
   check_titand()
   check_claude()
+  check_agents()
   check_beside()
   check_setup()
 end

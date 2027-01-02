@@ -180,6 +180,7 @@ impl Host {
                     effort,
                     resume: None,
                     kind: crate::host::Kind::Worker,
+                    acp: None,
                 });
                 let needs_trust = self.hosted(&key).is_some_and(|h| h.session.needs_trust);
                 if needs_trust {

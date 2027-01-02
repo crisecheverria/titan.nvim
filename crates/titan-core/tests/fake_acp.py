@@ -19,6 +19,12 @@ def send(msg):
 def update(session, body):
     send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": body}})
 
+EARLIER = {"session/load": {"user_message_chunk": "what I asked before", "agent_message_chunk": "what I said before"}}
+
+def replay(session, said):
+    for kind, text in said.items():
+        update(session, {"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+
 for line in sys.stdin:
     try:
         msg = json.loads(line)
@@ -30,6 +36,7 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
     elif method in ("session/new", "session/load"):
         session = params.get("sessionId", "fake-s1")
+        replay(session, EARLIER.get(method, {}))
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "sessionId": session,
             "models": {"availableModels": [{"modelId": "gemini-4-neon", "name": "Gemini 4 Neon"}], "currentModelId": "gemini-4-neon"},

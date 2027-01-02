@@ -142,9 +142,6 @@ fn local_caller() -> crate::session_tools::Caller {
     }
 }
 
-/// Serve MCP on `input`/`output` until input ends. `arguments`: the
-/// helper's own (`--agent` …). `default_control`: Titan's control socket
-/// when `--control` is not given.
 /// A standalone session's call the helper answers itself: Benji's manual
 /// (its person may have Benji alone), documents and Benji's memory, when
 /// offered.
@@ -162,6 +159,17 @@ fn answered_here(name: &str, arguments: &Value, offer: &Offer) -> Option<Value> 
     None
 }
 
+/// Whether the assistant at --socket answers `name`: it types or reads it,
+/// asks Reminders, asks Titan for a Space, or starts the session again.
+fn answered_by_benji(name: &str, offer: &Offer) -> bool {
+    crate::terminal_tool::is_tool(name)
+        || (offer.reminders && crate::reminder_tool::is_tool(name))
+        || (offer.lean && name == crate::profile::FULL_TOOLS_TOOL)
+}
+
+/// Serve MCP on `input`/`output` until input ends. `arguments`: the
+/// helper's own (`--agent` …). `default_control`: Titan's control socket
+/// when `--control` is not given.
 pub fn serve(arguments: &[String], input: impl BufRead, mut output: impl Write, default_control: &Path) {
     let (agent, socket_path, offer) = Offer::parse(arguments);
     let control = offer.control.clone().map(std::path::PathBuf::from).unwrap_or_else(|| default_control.to_path_buf());
@@ -206,8 +214,7 @@ pub fn serve(arguments: &[String], input: impl BufRead, mut output: impl Write, 
                 let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
                 let session_tool = crate::session_tools::is_tool(name) && offer.session_tools;
                 if offer.standalone {
-                    // The assistant at --socket types or reads it, or asks Reminders.
-                    if crate::terminal_tool::is_tool(name) || (offer.reminders && crate::reminder_tool::is_tool(name)) || (offer.lean && name == crate::profile::FULL_TOOLS_TOOL) {
+                    if answered_by_benji(name, &offer) {
                         let request = json!({"agent": agent, "tool": name, "arguments": arguments});
                         let answer = socket::call(Path::new(&socket_path), request.to_string().as_bytes(), CALL_TIMEOUT)
                             .and_then(|a| serde_json::from_slice::<Value>(&a).ok())
@@ -246,6 +253,7 @@ pub fn serve(arguments: &[String], input: impl BufRead, mut output: impl Write, 
 mod tests {
     use super::*;
     use std::sync::Arc;
+
 
     fn run(arguments: &[&str], lines: &[Value], control: &Path) -> Vec<Value> {
         let input: String = lines.iter().map(|l| format!("{l}\n")).collect();

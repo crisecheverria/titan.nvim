@@ -17,6 +17,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use serde_json::{Value, json};
 use titan_core::ClaudeHome;
+use titan_core::acp::AcpAgent;
 use titan_core::agentd::client::DaemonClient;
 use titan_core::process::Tagged;
 use titan_core::session::{AgentSession, Effort, PermissionAnswer, PermissionMode, SessionEvent};
@@ -204,7 +205,7 @@ impl Host {
             }
         }
         match &self.opts.browser {
-            Some(_) if crate::browser::account_has_it(&session.home) => prompt.push(crate::browser::PROMPT.into()),
+            Some(_) if has_own_browser(session) => prompt.push(crate::browser::PROMPT.into()),
             Some(browser) => {
                 let at = session.extra_args.iter().position(|a| a == "--mcp-config").map(|i| i + 1);
                 let config = crate::browser::add_to(at.map(|i| session.extra_args[i].as_str()), browser);
@@ -244,6 +245,7 @@ impl Host {
         } else {
             Kind::Conversation
         };
+        session.acp = a.acp_agent.as_deref().and_then(AcpAgent::parse);
         self.prepare(&mut session, &a.key, kind);
         session.model_choice = a.model.clone();
         session.effort_choice = a.effort();
@@ -299,6 +301,7 @@ impl Host {
                     daemon_id: s.daemon_id().map(|d| d.to_string()),
                     launched_with: s.launched_with.clone(),
                     tainted: s.tainted.clone(),
+                    acp_agent: s.acp.map(|a| a.key().to_string()),
                     profile: (s.profile == titan_core::PaneProfile::Lean).then_some(titan_core::PaneProfile::Lean),
                     role: h.parent.clone().map(|parent| SavedRole::Worker { parent, sandbox: None }),
                     owed_report: h.parent.clone().zip(h.watch.as_ref()).map(|(parent, w)| OwedReport { parent_key: parent, watch: w.saved() }),
@@ -379,7 +382,8 @@ impl Host {
                     "unseen": h.unseen,
                     "activity": s.activity,
                     "updated": h.updated,
-                    "model": s.display_model(),
+                    "agent": s.agent_name(),
+                    "model": wire::model(s),
                     "parent": h.parent,
                     "space": self.spaces.of_agent(&h.key).map(|sp| sp.name.clone()),
                     "ledger": h.ledger,
@@ -475,14 +479,22 @@ impl Host {
 
     /// A new session in `cwd`, as the account owning that folder.
     pub fn create(&mut self, cwd: PathBuf, title: Option<String>, text: Option<&str>) -> String {
+        self.create_with(None, cwd, title, text)
+    }
+
+    /// The same with another agent than Claude, called by its name until it
+    /// is given a title.
+    pub fn create_with(&mut self, acp: Option<AcpAgent>, cwd: PathBuf, title: Option<String>, text: Option<&str>) -> String {
+        let title = title.or_else(|| acp.map(|a| a.name().into()));
         let home = titan_core::accounts::Accounts::load().for_folder(&cwd).map(|a| a.home()).unwrap_or_else(ClaudeHome::current);
-        self.start_session(Start { cwd, home, title, text: text.map(String::from), parent: None, model: None, effort: None, resume: None, kind: Kind::Conversation })
+        self.start_session(Start { cwd, home, title, text: text.map(String::from), parent: None, model: None, effort: None, resume: None, kind: Kind::Conversation, acp })
     }
 
     pub(crate) fn start_session(&mut self, start: Start) -> String {
         let key = titan_core::control::new_key();
         let resuming = start.resume.is_some();
         let mut session = AgentSession::new(Some(start.cwd), start.resume, start.home);
+        session.acp = start.acp;
         self.prepare(&mut session, &key, start.kind);
         session.title = start.title;
         if start.model.is_some() {
@@ -555,6 +567,9 @@ impl Host {
             return self.reply(client, json!({ "type": "error", "req": req, "op": op, "error": "There is no such session." }));
         };
         let s = &h.session;
+        if s.acp.is_some() {
+            return self.reply(client, json!({ "type": op, "req": req, "runs": [], "text": format!("{} has no workflows: they are Claude Code's.", s.agent_name()) }));
+        }
         let (Some(id), Some(cwd)) = (s.claude_session_id.clone().or_else(|| s.resume_id.clone()), s.cwd.clone()) else {
             return self.reply(client, json!({ "type": op, "req": req, "runs": [], "text": "This session hasn't started a conversation yet." }));
         };
@@ -710,7 +725,11 @@ impl Host {
                 if !cwd.is_dir() {
                     return fail(self, &format!("no folder {}", cwd.display()));
                 }
-                let key = self.create(cwd, c["title"].as_str().map(String::from), c["text"].as_str());
+                let acp = match other_agent(c) {
+                    Ok(acp) => acp,
+                    Err(why) => return fail(self, &why),
+                };
+                let key = self.create_with(acp, cwd, c["title"].as_str().map(String::from), c["text"].as_str());
                 self.reply(client, json!({ "type": "created", "req": req, "session": key }));
             }
             "open" => {
@@ -884,6 +903,19 @@ impl Host {
     }
 }
 
+/// Whether the session's account brings the browser itself; another
+/// agent's MCP servers aren't the Claude account's.
+fn has_own_browser(session: &AgentSession) -> bool {
+    session.acp.is_none() && crate::browser::account_has_it(&session.home)
+}
+
+/// The agent a `new` asks for by its key (`agent`: `antigravity`,
+/// `mistral`); None for Claude.
+fn other_agent(c: &Value) -> Result<Option<AcpAgent>, String> {
+    let Some(key) = c["agent"].as_str() else { return Ok(None) };
+    AcpAgent::PROVIDERS.into_iter().find(|a| a.key() == key).map(Some).ok_or_else(|| format!("There is no agent {key}."))
+}
+
 /// A session to start.
 pub(crate) struct Start {
     pub cwd: PathBuf,
@@ -898,6 +930,8 @@ pub(crate) struct Start {
     /// A conversation to carry on.
     pub resume: Option<String>,
     pub kind: Kind,
+    /// Another agent than Claude; None for Claude.
+    pub acp: Option<AcpAgent>,
 }
 
 /// What a notification says of a session's event `what`, if it tells one:
